@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="amoled_black">#000000</color>
+    <color name="surface_dark">#121216</color>
+    <color name="surface_card">#1A1A20</color>
+    <color name="surface_elevated">#24242D</color>
+    <color name="toolbar_bg">#E618181F</color>
+    <color name="toolbar_popup_bg">#F218181F</color>
+    <color name="toolbar_stroke">#29FFFFFF</color>
+    <color name="text_primary">#F5F5F7</color>
+    <color name="text_secondary">#9E9EA8</color>
+    <color name="accent_cyan">#4DD0E1</color>
+    <color name="accent_green">#81C784</color>
+    <color name="accent_red">#EF5350</color>
+    <color name="accent_yellow">#FFD54F</color>
+    <color name="ink_white">#FFFFFF</color>
+</resources>

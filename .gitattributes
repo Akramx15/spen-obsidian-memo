@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+ksu-module/*.sh text eol=lf
+ksu-module/module.prop text eol=lf
+ksu-module/skip_mount text eol=lf
+ksu-module/qbt-wuhb-ctl binary
+ksu-module/spen-sw-watch binary
+gradlew text eol=lf
+*.jar binary

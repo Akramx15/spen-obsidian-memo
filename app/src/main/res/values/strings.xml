@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SpenMemo</string>
+    <string name="memo_activity_label">Quick S Pen Memo</string>
+    <string name="settings_title">SpenMemo Settings</string>
+    <string name="settings_subtitle">Lockscreen S Pen capture directly to Obsidian Vault</string>
+    <string name="vault_path_label">Obsidian Vault Path</string>
+    <string name="subfolder_label">Inbox Subfolder</string>
+    <string name="pick_saf_folder">Pick Folder via SAF (Fallback)</string>
+    <string name="clear_saf_folder">Use Direct Path</string>
+    <string name="export_format_label">Export Format</string>
+    <string name="format_svg_md">SVG + Markdown (Default)</string>
+    <string name="format_excalidraw">Excalidraw (.excalidraw.md)</string>
+    <string name="format_both">Both (SVG+MD &amp; Excalidraw)</string>
+    <string name="finger_drawing_label">Allow Finger Drawing</string>
+    <string name="finger_drawing_desc">OFF = Stylus-only for 100% palm rejection</string>
+    <string name="auto_save_label">Auto-Save on S Pen Insert</string>
+    <string name="auto_save_desc">Saves dirty memo &amp; closes when S Pen is docked</string>
+    <string name="wake_screen_detach_label">Wake screen on S Pen detach</string>
+    <string name="wake_screen_detach_desc">Automatically turn on the display and open ink canvas when pulling out the S Pen while the screen is off</string>
+    <string name="permission_section">Storage &amp; Role Status</string>
+    <string name="grant_storage_permission">Grant All Files Access</string>
+    <string name="test_quick_memo">Test Quick Memo</string>
+    <string name="save_settings">Save Settings</string>
+    <string name="quick_text_hint">Quick Markdown note…</string>
+    <string name="saved_toast">Saved to Obsidian</string>
+    <string name="nothing_to_save">Canvas is empty</string>
+    <string name="save_failed">Save failed</string>
+</resources>

@@ -1,0 +1,6 @@
+id=spen_obsidian_memo
+name=S Pen Obsidian Quick Memo Bridge
+version=1.2.0
+versionCode=120
+author=Akram
+description=Zero-battery, zero-latency kernel evdev watcher for Galaxy S23 Ultra S Pen detach/insert events (including screen-off wake) + QBT2608 UDFPS ignore bridge + Android Notes role integration.

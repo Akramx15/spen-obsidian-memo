@@ -1,0 +1,25 @@
+# Gradle / Kotlin / Build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+
+# Local SDK & IDE config
+local.properties
+.idea/
+*.iml
+
+# Keystores & signing secrets (NEVER commit!)
+keystore/
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Temporary & log files
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
