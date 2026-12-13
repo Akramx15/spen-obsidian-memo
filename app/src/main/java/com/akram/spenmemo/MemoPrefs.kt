@@ -2,6 +2,8 @@ package com.akram.spenmemo
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.akram.spenmemo.spen.SpenAction
+import com.akram.spenmemo.spen.SpenGesture
 
 class MemoPrefs(context: Context) {
 
@@ -67,6 +69,44 @@ class MemoPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_WAKE_SCREEN_ON_PEN_DETACH, value).apply()
         }
 
+    /** Default ON = open Quick Memo canvas when S Pen is pulled out; OFF = pull out as media remote only. */
+    var openMemoOnPenDetach: Boolean
+        get() = prefs.getBoolean(KEY_OPEN_MEMO_ON_PEN_DETACH, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_OPEN_MEMO_ON_PEN_DETACH, value).apply()
+        }
+
+    /** Default ON = connect to S Pen BLE remote while undocked (0% drain when docked). */
+    var spenRemoteEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SPEN_REMOTE_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SPEN_REMOTE_ENABLED, value).apply()
+        }
+
+    /** Default ON = enable Air Actions (swipes & circles) in addition to 1x/2x/3x/long button presses. */
+    var spenAirGesturesEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SPEN_AIR_GESTURES_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SPEN_AIR_GESTURES_ENABLED, value).apply()
+        }
+
+    /** Last known valid S Pen BLE MAC address (cached fallback when intent extra isn't provided). */
+    var cachedSpenMac: String?
+        get() = prefs.getString(KEY_CACHED_SPEN_MAC, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            prefs.edit().putString(KEY_CACHED_SPEN_MAC, value).apply()
+        }
+
+    fun getActionForGesture(gesture: SpenGesture): SpenAction {
+        val defaultAction = SpenAction.defaultFor(gesture)
+        val raw = prefs.getString(KEY_ACTION_PREFIX + gesture.prefKeySuffix, defaultAction.prefValue)
+        return SpenAction.fromPref(raw, defaultAction)
+    }
+
+    fun setActionForGesture(gesture: SpenGesture, action: SpenAction) {
+        prefs.edit().putString(KEY_ACTION_PREFIX + gesture.prefKeySuffix, action.prefValue).apply()
+    }
+
     fun resolvedTargetDirPath(): String {
         val base = vaultPath.trimEnd('/')
         val sub = subfolder.trim('/')
@@ -84,6 +124,11 @@ class MemoPrefs(context: Context) {
         private const val KEY_TEXT_FONT_SIZE = "text_font_size"
         const val KEY_ERASER_SIZE_PRESET = "eraser_size_preset"
         const val KEY_WAKE_SCREEN_ON_PEN_DETACH = "wake_screen_on_pen_detach"
+        const val KEY_OPEN_MEMO_ON_PEN_DETACH = "open_memo_on_pen_detach"
+        const val KEY_SPEN_REMOTE_ENABLED = "spen_remote_enabled"
+        const val KEY_SPEN_AIR_GESTURES_ENABLED = "spen_air_gestures_enabled"
+        private const val KEY_CACHED_SPEN_MAC = "spen_cached_mac"
+        private const val KEY_ACTION_PREFIX = "spen_action_"
 
         const val DEFAULT_VAULT_PATH = "/storage/emulated/0/Documents/Obsidian"
         const val DEFAULT_SUBFOLDER = "SPen_Inbox"

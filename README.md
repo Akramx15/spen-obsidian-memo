@@ -1,49 +1,77 @@
 # SpenObsidianMemo
 
-A zero-bloat, **120Hz Jetpack Ink 1.0** S Pen quick-memo app and **KernelSU hardware bridge** for Samsung Galaxy S23 Ultra running **Evolution X / AOSP (Android 14–17)** — built to capture lockscreen handwritten sketches and quick text notes straight into an **Obsidian Vault** without unlocking your device.
+A zero-bloat, **120Hz Jetpack Ink 1.0** S Pen quick-memo app, **Zero-Drain S Pen BLE Remote & Air Actions Engine**, and **KernelSU hardware bridge** for Samsung Galaxy S23 Ultra running **Evolution X / AOSP (Android 14–17)** — built to capture lockscreen handwritten sketches and quick text notes straight into an **Obsidian Vault** without unlocking your device, plus reliable single-shot S Pen media & air controls with zero idle battery drain.
 
 ## Highlights
 
+### Lockscreen Quick Memo & Ink Engine
 - **120Hz Low-Latency Ink Canvas:** Powered by Jetpack Ink 1.0 (`InProgressStrokesView` + `CanvasStrokeRenderer.create(true)` + `MotionEventPredictor`) with pressure-sensitive pen, translucent highlighter, and precision stroke eraser.
 - **Eraser Hover Cursor & Size Control:** S Pen hover renders a crisp circle cursor at exact erase radius (both in Eraser mode and while holding the S Pen side button `BUTTON_STYLUS_PRIMARY`), with compact `S / M / L` presets (`14dp / 26dp / 44dp`) and live canvas preview.
 - **Lockscreen Quick Memo (`ROLE_NOTES`) — No PIN Required:** Launches directly over keyguard via Android's `CREATE_NOTE` lockscreen shortcut or S Pen detach while staying strictly **write-only** (never reads, lists, or exposes existing vault notes while locked).
 - **Smart Launch Routing:**
-  - **S Pen detach** (`EXTRA_FROM_SPEN_DETACH=true`) → opens directly in **Ink Mode** (stylus-only palm rejection).
+  - **S Pen detach** (`EXTRA_FROM_SPEN_DETACH=true`) → opens directly in **Ink Mode** (stylus-only palm rejection), configurable via **Open Quick Memo on S Pen detach** (`open_memo_on_pen_detach`).
   - **Lockscreen button / app shortcut** → opens in **Text Mode** with keyboard ready and one-tap switch to Ink Mode.
 - **Clean Obsidian Exports (Markdown + Slim SVG / Excalidraw v2):**
   - Human-friendly filenames: `YYYY-MM-DD - <Title>.md` (Arabic & English supported, automatic collision suffix `(2)`, `(3)`) or sequential `YYYY-MM-DD - Memo 1.md` for pure ink drawings.
   - Slim SVG output with 1.2 px point thinning and 1-decimal coordinates for fast Obsidian Mobile rendering.
-  - Optional `.excalidraw.md` v2 export format.
-  - Session deduplication: saving multiple times or auto-saving on S Pen reinsertion updates the same note cleanly.
-- **Zero-Battery KernelSU Hardware Bridge (`ksu-module/`):**
-  - `spen-sw-watch` (344-byte static AArch64 syscall binary) blocks in kernel `read()` on `/dev/input/event*` (`sec_e-pen`) with **0% idle CPU**, **zero stdio buffering**, and **zero wakelocks**, while `spen-watch.sh` mirrors Android `screen_toggled` display OFF/ON events to Samsung's Wacom W9020 driver (`/sys/class/sec/sec_epen/enabled`: `"1,0"` / `"2,1"`).
-  - **Screen-Off Deep Sleep Wake & Battery Optimization:** Forces Wacom W9020 (`wez02.ko`) into **garage-only LPM (`0x3B`, EMR digitizer array OFF, AOP scanning disabled)** with `epen_saving_mode=1` and arms `sec_epen_pdct` (`IRQ 383`, `msmgpio 137`) as a hardware SoC wakeup source only when `wake_screen_on_pen_detach` is enabled (default ON) — keeping SoC Deep Sleep 100% intact and actually *saving* battery over stock Evolution X (which otherwise leaves the Wacom digitizer in active `lcd on` normal mode during sleep).
-  - `udfps-ignore-bridge.sh` + `qbt-wuhb-ctl` bridges Android's `setIgnoreDisplayTouches` to Qualcomm/Samsung `QBT2608` ultrasonic fingerprint WUHB hardware ioctls (`DISABLE_WUHB=27` / `ENABLE_WUHB=26`), eliminating spurious lockscreen fingerprint chipbars while typing over keyguard.
+  - Optional `.excalidraw.md` v2 export format with session deduplication.
+
+### Zero-Drain S Pen BLE Remote & Air Actions Engine (v2.0.0)
+- **Garage-Aware Zero-Drain BLE Lifecycle:**
+  - **Docked (`epen_insert=1`):** Immediately closes `BluetoothGatt` and stops `SpenBleService` → **0% BT Rx/Tx and 0 mAh/h idle drain** (eliminating stock `org.lineageos.spenactions`'s 24/7 docked link ~28 mAh/day baseline).
+  - **Undocked (`epen_insert=0`):** Connects a single identity-guarded `BluetoothGatt` (`0xFD6C`) with a 3 s op-queue watchdog and full Samsung One UI low-power GATT setup (**`MODE = 0xFC`** auto connection interval + **`MODE = 0x11`** standby), plus capped exponential backoff (`1s, 2s, 4s, 8s`, max 4).
+  - **Screen OFF while undocked:** Keeps low-power `0xFC/0x11` link active only while audio is playing (`AudioManager.isMusicActive`) or during a 5-minute grace window, then cleanly disconnects so leaving the pen out overnight never drains battery.
+- **Single-Shot Multi-Click & Air Actions (Zero Double-Fire):**
+  - Pure-Kotlin packet decoder (`0xF0` batches, `0x03`, `0x00`, `0x0F`/`0x8F`; ignores `0x0E`/`0x8E` post-release tail & `0xFF` debug frames) and path-accumulating gesture engine emitting **at most 1 gesture per press-release**.
+  - Host-side multi-click & long-press: **`1x`** Play/Pause, **`2x`** Next Track, **`3x`** Previous Track (immediate emit on 3rd release), **`Long Press`** Open Quick Memo; configurable Swipes (`Up/Down` Volume, `Left/Right` Prev/Next) and Circles (`CW/CCW`) with straightness/turn-angle guards.
+  - **`MemoActivity` Foreground Guard:** Automatically suppresses BLE button/air actions while `MemoActivity` is resumed on screen so holding the S Pen side button to erase ink never pauses music or fires gestures.
+  - **Zero `su` / Zero AccessibilityService:** Media & volume dispatch natively via `AudioManager`; optional system keys (`BACK`, `HOME`, `RECENTS`, `CAMERA_SHUTTER`, `SCREENSHOT`) route through a `logd` `--uid`-authenticated, strictly whitelisted 5-keycode bridge in `spen-watch.sh`.
+
+### Zero-Battery KernelSU Hardware Bridge (`ksu-module/` v2.0.0)
+- `spen-sw-watch` (344-byte static AArch64 syscall binary) blocks in kernel `read()` on `/dev/input/event*` (`sec_e-pen`) with **0% idle CPU**, **zero stdio buffering**, and **zero wakelocks**, while `spen-watch.sh` mirrors Android `screen_toggled` display OFF/ON events to Samsung's Wacom W9020 driver (`/sys/class/sec/sec_epen/enabled`: `"1,0"` / `"2,1"`).
+- **Screen-Off Deep Sleep Wake & Battery Optimization:** Forces Wacom W9020 (`wez02.ko`) into **garage-only LPM (`0x3B`, EMR digitizer array OFF, AOP scanning disabled)** with `epen_saving_mode=1` and arms `sec_epen_pdct` (`IRQ 383`, `msmgpio 137`) as a hardware SoC wakeup source when `wake_screen_on_pen_detach` is enabled (default ON).
+- **Clean Stock `SPenActions` Handoff & `f9bc08af`-Safe Charging:** `service.sh` disables `org.lineageos.spenactions` while `spen_remote_enabled` is ON (cleanly restored by `uninstall.sh`) to guarantee a single GATT client, grants `BLUETOOTH_CONNECT`, and touches `epen_ble_charging_mode` **only** once at boot if `DISCHARGE` (never triggering `f9bc08af` reset storms).
+- `udfps-ignore-bridge.sh` + `qbt-wuhb-ctl` bridges Android's `setIgnoreDisplayTouches` to Qualcomm/Samsung `QBT2608` ultrasonic fingerprint WUHB hardware ioctls (`DISABLE_WUHB=27` / `ENABLE_WUHB=26`).
+
+## Upstream Evolution X `dm3q` Maintainer Report
+
+Hardware-verified kernel, HAL, and `SPenActions` root causes and minimal upstream patch specs for Evolution X `dm3q` are documented in [`docs/UPSTREAM_EVOX_DM3Q_REPORT.md`](docs/UPSTREAM_EVOX_DM3Q_REPORT.md).
 
 ## Project Layout
 
 ```text
 spen-obsidian-memo/
-├── app/                     # Android app (Kotlin, Jetpack Ink 1.0, compileSdk 36, minSdk 34)
+├── app/                     # Android app (Kotlin, Jetpack Ink 1.0, compileSdk 36, minSdk 34, v2.0.0)
 │   └── src/main/java/com/akram/spenmemo/
-│       ├── MemoActivity.kt          # Write-only lockscreen-safe Ink + Text canvas
+│       ├── MemoActivity.kt          # Write-only lockscreen-safe Ink + Text canvas + foreground BLE guard
 │       ├── DryInkView.kt            # Software-mesh dry ink + hover/eraser cursor overlay
-│       ├── SettingsActivity.kt      # Vault path, format, palm rejection, auto-save, wake toggle
+│       ├── SettingsActivity.kt      # Vault settings, S Pen Remote & Air Actions controls, live status/battery
 │       ├── MemoPrefs.kt             # SharedPreferences wrapper (spen_memo_prefs.xml)
 │       ├── VaultWriter.kt           # Clean naming, session dedup, direct fs / SAF writer
 │       ├── SvgExporter.kt           # Compact 1.2px-thinned 1-decimal SVG generator
 │       ├── ExcalidrawExporter.kt    # Obsidian Excalidraw v2 JSON/Markdown generator
-│       └── MemoModels.kt            # ToolKind, ExportFormat, CapturedPoint, CapturedStroke, ExportResult
-├── ksu-module/              # KernelSU / Magisk module (spen_obsidian_memo v1.2.1)
+│       ├── MemoModels.kt            # ToolKind, ExportFormat, CapturedPoint, CapturedStroke, ExportResult
+│       └── spen/                    # Zero-Drain S Pen BLE Remote & Air Actions Engine
+│           ├── SpenGattConstants.kt # 0xFD6C UUIDs, MODE 0xFC/0x11 bytes, IPC action constants
+│           ├── SpenPacketDecoder.kt # Pure Kotlin single & 0xF0 batch packet decoder
+│           ├── SpenGestureEngine.kt # Single-shot path accumulator + 1x/2x/3x/Long + Swipe/Circle engine
+│           ├── SpenGattClient.kt    # Identity-guarded GATT client, 3s op watchdog, One UI setup, backoff
+│           ├── SpenBleService.kt    # Undocked-only connectedDevice FGS + 5-min/music-aware screen-off grace
+│           ├── SpenBleStateStore.kt # Live connection state, battery %, firmware version observable state
+│           ├── SpenAction.kt        # Action enum & defaults
+│           └── SpenActionDispatcher.kt # Native AudioManager media/volume + whitelisted SYSKEY logger
+├── ksu-module/              # KernelSU / Magisk module (spen_obsidian_memo v2.0.0)
 │   ├── module.prop
-│   ├── service.sh           # Boot-time overlay, ROLE_NOTES, MANAGE_EXTERNAL_STORAGE, Wacom policy, daemons
-│   ├── spen-watch.sh        # S Pen detach/insert dispatcher + Wacom W9020 sleep/wake & Deep Sleep IRQ bridge
+│   ├── service.sh           # Boot-time overlay, ROLE_NOTES, perms, SPenActions handoff, Wacom policy, daemons
+│   ├── spen-watch.sh        # Evdev detach/insert + Wacom LPM/IRQ + BLE IPC + UID-auth whitelisted SYSKEY bridge
 │   ├── spen-sw-watch        # Unbuffered static ARM64 evdev EV_SW/SW_PEN_INSERTED filter
 │   ├── udfps-ignore-bridge.sh # Logd-blocking bridge for QBT2608 WUHB mute/unmute
 │   ├── qbt-wuhb-ctl         # Static ARM64 pidfd_getfd + ioctl helper for /dev/qbt2000_fd
-│   ├── action.sh            # KSU Manager action & CLI control (status/start/stop/restart/apply)
-│   ├── status.sh            # Read-only health & integration diagnostic
-│   └── uninstall.sh         # Clean daemon shutdown & runtime file cleanup
+│   ├── action.sh            # KSU Manager action & CLI control (status/start/stop/restart/apply/restore-stock)
+│   ├── status.sh            # Read-only health, Wacom, BLE handoff & integration diagnostic
+│   └── uninstall.sh         # Clean teardown, Wacom awake restore & org.lineageos.spenactions re-enable
+├── docs/
+│   └── UPSTREAM_EVOX_DM3Q_REPORT.md # Upstream bug report & patch specs for Evolution X dm3q maintainer
 ├── AGENTS.md                # Developer & AI agent handbook (build, deploy, verified hardware traps)
 └── README.md
 ```
@@ -57,7 +85,7 @@ spen-obsidian-memo/
 
 ### Unit Tests & Release APK
 ```bash
-# Run unit tests
+# Run unit tests (ExportersTest + SpenBleEngineTest)
 ./gradlew testDebugUnitTest --rerun-tasks
 
 # Build unsigned or signed release APK
@@ -74,7 +102,7 @@ apksigner verify --verbose app/build/outputs/apk/release/app-release.apk
 
 ## KernelSU Module Setup (Galaxy S23 Ultra — Evolution X / AOSP)
 
-1. Install `app-release.apk` on the device and open **SpenObsidianMemo** once to configure your Obsidian Vault folder (default `/storage/emulated/0/Documents/Obsidian`, subfolder `SPen_Inbox`) and grant **All Files Access** (`MANAGE_EXTERNAL_STORAGE`).
+1. Install `app-release.apk` on the device and open **SpenObsidianMemo** once to configure your Obsidian Vault folder (default `/storage/emulated/0/Documents/Obsidian`, subfolder `SPen_Inbox`) and grant **All Files Access** (`MANAGE_EXTERNAL_STORAGE`) + **Nearby Devices** (`BLUETOOTH_CONNECT`).
 2. Copy `ksu-module/` to `/data/adb/modules/spen_obsidian_memo/` (or zip its contents and flash via KernelSU Manager).
 3. Ensure scripts and helper binaries are executable (`chmod 755 *.sh spen-sw-watch qbt-wuhb-ctl`), then run:
    ```sh
@@ -90,6 +118,7 @@ apksigner verify --verbose app/build/outputs/apk/release/app-release.apk
 - `MemoActivity` is **strictly write-only** when invoked over the lockscreen (`android:showWhenLocked="true"`): it never reads, searches, or displays existing notes from your Obsidian Vault.
 - Pure-ink sequential numbering (`YYYY-MM-DD - Memo N`) performs filename existence probes only (`File.exists()`), never reading file contents.
 - `SettingsActivity` is never shown over keyguard (`showWhenLocked` is false).
+- `SpenBleService` is `android:exported="false"`, never spawns `su`, and the optional system-key bridge in `spen-watch.sh` is authenticated via `logcat --uid=<APP_UID>` (`SO_PEERCRED`) and strictly whitelisted to 5 literal keycodes.
 
 ## License
 

@@ -1,6 +1,6 @@
 id=spen_obsidian_memo
-name=S Pen Obsidian Quick Memo Bridge
-version=1.2.1
-versionCode=121
+name=S Pen Obsidian Quick Memo & BLE Remote Bridge
+version=2.0.0
+versionCode=200
 author=Akram
-description=Zero-battery, zero-latency kernel evdev watcher & Wacom W9020 screen-off power/IRQ wakeup bridge for Galaxy S23 Ultra (garage-only LPM + Deep Sleep safe) + QBT2608 UDFPS ignore bridge + Android Notes role integration.
+description=Zero-battery S Pen evdev + Wacom W9020 screen-off LPM/IRQ bridge + zero-drain S Pen BLE Remote/Air Actions handoff (disables stock 24/7 SPenActions when enabled) + QBT2608 UDFPS ignore bridge + Android Notes role integration for Galaxy S23 Ultra.

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# status.sh — Read-only status diagnostic for spen_obsidian_memo
+# status.sh — Read-only status diagnostic for spen_obsidian_memo v2.0.0
 if [ -z "${KSH_VERSION:-}" ] && [ -x /system/bin/sh ]; then
     exec /system/bin/sh "$0" "$@"
 fi
@@ -9,11 +9,14 @@ PIDFILE="/data/local/tmp/spen_obsidian_memo.pid"
 CHILDFILE="/data/local/tmp/spen_obsidian_memo.children"
 LOGFILE="/data/local/tmp/spen_obsidian_memo.log"
 SYSFS_INSERT="/sys/class/sec/sec_epen/epen_insert"
+SYSFS_CHG="/sys/class/sec/sec_epen/epen_ble_charging_mode"
+EFS_SPEN_MAC="/mnt/vendor/efs/spen/blespen_addr"
 PKG="com.akram.spenmemo"
+STOCK_SPEN_PKG="org.lineageos.spenactions"
 OVERLAY="com.android.role.notes.enabled"
 ROLE="android.app.role.NOTES"
 
-echo "=== S Pen Obsidian Quick Memo Status ==="
+echo "=== S Pen Obsidian Quick Memo & BLE Remote Status ==="
 if [ -f "$MODDIR/module.prop" ]; then
     grep -E '^(id|name|version)=' "$MODDIR/module.prop"
 fi
@@ -51,12 +54,17 @@ else
     echo "spen_garage: sysfs_unreadable"
 fi
 
+[ -r "$EFS_SPEN_MAC" ] && echo "spen_efs_mac: $(cat "$EFS_SPEN_MAC" 2>/dev/null)"
+[ -r "$SYSFS_CHG" ] && echo "epen_ble_charging_mode: $(cat "$SYSFS_CHG" 2>/dev/null)"
+
 PREFS_XML="/data/data/com.akram.spenmemo/shared_prefs/spen_memo_prefs.xml"
-if [ -r "$PREFS_XML" ] && /system/bin/grep -q 'name="wake_screen_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null; then
-    echo "wake_screen_on_pen_detach: false"
-else
-    echo "wake_screen_on_pen_detach: true (default)"
-fi
+for pref_key in wake_screen_on_pen_detach open_memo_on_pen_detach spen_remote_enabled spen_air_gestures_enabled; do
+    if [ -r "$PREFS_XML" ] && /system/bin/grep -q "name=\"$pref_key\" value=\"false\"" "$PREFS_XML" 2>/dev/null; then
+        echo "$pref_key: false"
+    else
+        echo "$pref_key: true (default)"
+    fi
+done
 
 EPEN_EN="/sys/class/sec/sec_epen/enabled"
 EPEN_WK="/sys/class/sec/sec_epen/input/device/power/wakeup"
@@ -110,7 +118,7 @@ if [ -f "$UDFPS_CHILDFILE" ]; then
     done < "$UDFPS_CHILDFILE"
 fi
 
-echo "--- Android Integration ---"
+echo "--- Android & BLE Integration ---"
 ov=$(/system/bin/cmd overlay list 2>/dev/null | grep "$OVERLAY")
 echo "overlay: ${ov:-missing}"
 holders=$(/system/bin/cmd role get-role-holders --user 0 "$ROLE" 2>/dev/null)
@@ -120,7 +128,23 @@ echo "app_installed: ${pkg_path:-NO}"
 if [ -n "$pkg_path" ]; then
     op=$(/system/bin/appops get --user 0 "$PKG" MANAGE_EXTERNAL_STORAGE 2>/dev/null | tr '\n' ' ')
     echo "manage_external_storage: ${op:-unknown}"
+    bt_perm=$(/system/bin/dumpsys package "$PKG" 2>/dev/null | grep -m1 'android.permission.BLUETOOTH_CONNECT:')
+    echo "bluetooth_connect_perm: ${bt_perm:-unknown}"
 fi
+
+if /system/bin/pm path "$STOCK_SPEN_PKG" >/dev/null 2>&1; then
+    dis=$(/system/bin/pm list packages -d "$STOCK_SPEN_PKG" 2>/dev/null)
+    svc=$(/system/bin/dumpsys activity services "$STOCK_SPEN_PKG" 2>/dev/null | grep -m1 'ServiceRecord{')
+    case "$dis" in
+        *"$STOCK_SPEN_PKG"*) echo "stock_spenactions: DISABLED (svc=${svc:-STOPPED})" ;;
+        *) echo "stock_spenactions: ENABLED (svc=${svc:-STOPPED})" ;;
+    esac
+else
+    echo "stock_spenactions: not_present"
+fi
+
+ble_svc=$(/system/bin/dumpsys activity services "$PKG/.spen.SpenBleService" 2>/dev/null | grep -m1 'ServiceRecord{')
+echo "spen_ble_service: ${ble_svc:-STOPPED (zero-drain)}"
 
 aff=$(/system/bin/content query --uri content://com.android.systemui.customization/lockscreen_quickaffordance/selections 2>/dev/null)
 if [ -n "$aff" ]; then
@@ -130,7 +154,7 @@ fi
 
 echo "--- Recent Log ($LOGFILE) ---"
 if [ -f "$LOGFILE" ]; then
-    tail -n 10 "$LOGFILE"
+    tail -n 12 "$LOGFILE"
 else
     echo "(no log yet)"
 fi

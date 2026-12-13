@@ -1,8 +1,10 @@
 #!/system/bin/sh
-# uninstall.sh — Cleanly stops S Pen watcher daemon and removes runtime files
+# uninstall.sh — Cleanly stops daemons, restores Wacom awake state & stock SPenActions, removes runtime files
 if [ -z "${KSH_VERSION:-}" ] && [ -x /system/bin/sh ]; then
     exec /system/bin/sh "$0" "$@"
 fi
+
+export PATH="/system/bin:/system/xbin:/vendor/bin:$PATH"
 
 TMPDIR="/data/local/tmp"
 PIDFILE="$TMPDIR/spen_obsidian_memo.pid"
@@ -10,6 +12,8 @@ CHILDFILE="$TMPDIR/spen_obsidian_memo.children"
 LOGFILE="$TMPDIR/spen_obsidian_memo.log"
 FIFO_RAW="$TMPDIR/spen_obsidian_memo.raw.fifo"
 FIFO_SW="$TMPDIR/spen_obsidian_memo.sw.fifo"
+PKG="com.akram.spenmemo"
+STOCK_SPEN_PKG="org.lineageos.spenactions"
 
 if [ -f "$PIDFILE" ]; then
     IFS= read -r pid < "$PIDFILE" 2>/dev/null
@@ -43,6 +47,16 @@ for proc in /proc/[0-9]*; do
         *spen-watch.sh*|*udfps-ignore-bridge.sh*|*spen-sw-watch*) kill "$p" 2>/dev/null ;;
     esac
 done
+
+# Stop SpenBleService cleanly so it never collides with restored stock SPenActions
+/system/bin/cmd activity broadcast --user 0 -a com.akram.spenmemo.ACTION_PEN_DOCKED -p "$PKG" </dev/null >/dev/null 2>&1
+
+# Restore stock ROM SPenActions service cleanly on module uninstall
+if /system/bin/pm path "$STOCK_SPEN_PKG" >/dev/null 2>&1; then
+    /system/bin/pm enable --user 0 "$STOCK_SPEN_PKG" >/dev/null 2>&1
+    /system/bin/pm enable --user 0 "$STOCK_SPEN_PKG/.BootReceiver" >/dev/null 2>&1
+    /system/bin/pm enable --user 0 "$STOCK_SPEN_PKG/.SPenActionsService" >/dev/null 2>&1
+fi
 
 # Restore Wacom W9020 to awake default state on uninstall
 EPEN_DIR="/sys/class/sec/sec_epen"

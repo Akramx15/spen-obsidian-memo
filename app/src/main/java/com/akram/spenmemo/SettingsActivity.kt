@@ -1,22 +1,34 @@
 package com.akram.spenmemo
 
+import android.Manifest
 import android.app.role.RoleManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.RadioGroup
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.akram.spenmemo.spen.SpenAction
+import com.akram.spenmemo.spen.SpenBleStateStore
+import com.akram.spenmemo.spen.SpenGattConstants
+import com.akram.spenmemo.spen.SpenGesture
 
 class SettingsActivity : AppCompatActivity() {
 
@@ -33,6 +45,23 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var swFingerDrawing: Switch
     private lateinit var swAutoSaveInsert: Switch
     private lateinit var swWakeScreenOnDetach: Switch
+    private lateinit var swOpenMemoOnDetach: Switch
+
+    // S Pen Remote & Air Actions controls
+    private lateinit var tvSpenBlePill: TextView
+    private lateinit var tvBluetoothPermStatus: TextView
+    private lateinit var btnGrantBluetooth: Button
+    private lateinit var swSpenRemoteEnabled: Switch
+    private lateinit var swSpenAirGestures: Switch
+    private lateinit var containerButtonMappings: LinearLayout
+    private lateinit var containerAirMappings: LinearLayout
+    private lateinit var btnResetSpenMappings: Button
+
+    private val mappingValueViews = mutableMapOf<SpenGesture, TextView>()
+
+    private val bleStateListener: (SpenBleStateStore.Snapshot) -> Unit = { snapshot ->
+        renderBlePill(snapshot)
+    }
 
     private val safTreePicker = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -46,6 +75,21 @@ class SettingsActivity : AppCompatActivity() {
             prefs.safTreeUri = uri.toString()
             refreshStatus()
             Toast.makeText(this, "SAF folder saved", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val bluetoothPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshStatus()
+        if (granted) {
+            Toast.makeText(this, "Bluetooth permission granted", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(
+                this,
+                "Bluetooth permission denied — enable Nearby devices in App Info",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -76,6 +120,16 @@ class SettingsActivity : AppCompatActivity() {
         swFingerDrawing = findViewById(R.id.swFingerDrawing)
         swAutoSaveInsert = findViewById(R.id.swAutoSaveInsert)
         swWakeScreenOnDetach = findViewById(R.id.swWakeScreenOnDetach)
+        swOpenMemoOnDetach = findViewById(R.id.swOpenMemoOnDetach)
+
+        tvSpenBlePill = findViewById(R.id.tvSpenBlePill)
+        tvBluetoothPermStatus = findViewById(R.id.tvBluetoothPermStatus)
+        btnGrantBluetooth = findViewById(R.id.btnGrantBluetooth)
+        swSpenRemoteEnabled = findViewById(R.id.swSpenRemoteEnabled)
+        swSpenAirGestures = findViewById(R.id.swSpenAirGestures)
+        containerButtonMappings = findViewById(R.id.containerButtonMappings)
+        containerAirMappings = findViewById(R.id.containerAirMappings)
+        btnResetSpenMappings = findViewById(R.id.btnResetSpenMappings)
 
         etVaultPath.setText(prefs.vaultPath)
         etSubfolder.setText(prefs.subfolder)
@@ -108,6 +162,44 @@ class SettingsActivity : AppCompatActivity() {
         swWakeScreenOnDetach.setOnCheckedChangeListener { _, isChecked ->
             prefs.wakeScreenOnPenDetach = isChecked
         }
+
+        swOpenMemoOnDetach.isChecked = prefs.openMemoOnPenDetach
+        swOpenMemoOnDetach.setOnCheckedChangeListener { _, isChecked ->
+            prefs.openMemoOnPenDetach = isChecked
+        }
+
+        swSpenRemoteEnabled.isChecked = prefs.spenRemoteEnabled
+        swSpenRemoteEnabled.setOnCheckedChangeListener { _, isChecked ->
+            prefs.spenRemoteEnabled = isChecked
+            notifyBleConfigChanged()
+            refreshSpenMappingState()
+            renderBlePill(SpenBleStateStore.current)
+        }
+
+        swSpenAirGestures.isChecked = prefs.spenAirGesturesEnabled
+        swSpenAirGestures.setOnCheckedChangeListener { _, isChecked ->
+            prefs.spenAirGesturesEnabled = isChecked
+            notifyBleConfigChanged()
+            refreshSpenMappingState()
+        }
+
+        btnGrantBluetooth.setOnClickListener {
+            if (shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)) {
+                bluetoothPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                bluetoothPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+        }
+
+        btnResetSpenMappings.setOnClickListener {
+            for (gesture in SpenGesture.entries) {
+                prefs.setActionForGesture(gesture, SpenAction.defaultFor(gesture))
+            }
+            refreshMappingLabels()
+            Toast.makeText(this, "S Pen mappings restored to defaults", Toast.LENGTH_SHORT).show()
+        }
+
+        buildGestureMappingRows()
 
         findViewById<Button>(R.id.btnSavePaths).setOnClickListener {
             prefs.vaultPath = etVaultPath.text.toString()
@@ -145,9 +237,173 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        SpenBleStateStore.addListener(bleStateListener)
+    }
+
+    override fun onStop() {
+        SpenBleStateStore.removeListener(bleStateListener)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        refreshMappingLabels()
+        refreshSpenMappingState()
+        renderBlePill(SpenBleStateStore.current)
+    }
+
+    private fun buildGestureMappingRows() {
+        containerButtonMappings.removeAllViews()
+        containerAirMappings.removeAllViews()
+        mappingValueViews.clear()
+
+        val buttonGestures = listOf(
+            SpenGesture.SINGLE_CLICK,
+            SpenGesture.DOUBLE_CLICK,
+            SpenGesture.TRIPLE_CLICK,
+            SpenGesture.LONG_PRESS
+        )
+        val airGestures = listOf(
+            SpenGesture.SWIPE_UP,
+            SpenGesture.SWIPE_DOWN,
+            SpenGesture.SWIPE_LEFT,
+            SpenGesture.SWIPE_RIGHT,
+            SpenGesture.CIRCLE_CW,
+            SpenGesture.CIRCLE_CCW
+        )
+
+        for (gesture in buttonGestures) {
+            containerButtonMappings.addView(createMappingRow(gesture))
+        }
+        for (gesture in airGestures) {
+            containerAirMappings.addView(createMappingRow(gesture))
+        }
+        refreshMappingLabels()
+        refreshSpenMappingState()
+    }
+
+    private fun createMappingRow(gesture: SpenGesture): View {
+        val d = resources.displayMetrics.density
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (6 * d).toInt()
+            }
+            setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 10f * d
+                setColor(ContextCompat.getColor(this@SettingsActivity, R.color.surface_elevated))
+            }
+            setOnClickListener { showActionPickerDialog(gesture) }
+        }
+
+        val labelView = TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            text = gesture.displayName
+            textSize = 14f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.text_primary))
+        }
+
+        val valueView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.accent_cyan))
+        }
+
+        row.addView(labelView)
+        row.addView(valueView)
+        mappingValueViews[gesture] = valueView
+        return row
+    }
+
+    private fun showActionPickerDialog(gesture: SpenGesture) {
+        val options = SpenAction.optionsFor(gesture)
+        val labels = options.map { it.label }.toTypedArray()
+        val current = prefs.getActionForGesture(gesture)
+        val checkedIndex = options.indexOf(current).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle(gesture.displayName)
+            .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
+                val selected = options[which]
+                prefs.setActionForGesture(gesture, selected)
+                refreshMappingLabels()
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun refreshMappingLabels() {
+        for ((gesture, tv) in mappingValueViews) {
+            val action = prefs.getActionForGesture(gesture)
+            tv.text = "${action.label} ▾"
+            val colorRes = if (action == SpenAction.NONE) R.color.text_secondary else R.color.accent_cyan
+            tv.setTextColor(ContextCompat.getColor(this, colorRes))
+        }
+    }
+
+    private fun refreshSpenMappingState() {
+        val remoteOn = prefs.spenRemoteEnabled
+        val airOn = remoteOn && prefs.spenAirGesturesEnabled
+        swSpenAirGestures.isEnabled = remoteOn
+        containerButtonMappings.alpha = if (remoteOn) 1.0f else 0.45f
+        containerAirMappings.alpha = if (airOn) 1.0f else 0.45f
+    }
+
+    private fun notifyBleConfigChanged() {
+        val intent = Intent(SpenGattConstants.ACTION_CONFIG_CHANGED).apply {
+            setPackage(packageName)
+        }
+        sendBroadcast(intent)
+    }
+
+    private fun hasBluetoothConnectPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.BLUETOOTH_CONNECT
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun renderBlePill(snapshot: SpenBleStateStore.Snapshot) {
+        val d = resources.displayMetrics.density
+        val effectiveStatus = when {
+            !prefs.spenRemoteEnabled -> SpenBleStateStore.Status.DISABLED
+            !hasBluetoothConnectPermission() -> SpenBleStateStore.Status.PERMISSION_REQUIRED
+            else -> snapshot.status
+        }
+        val text = when (effectiveStatus) {
+            SpenBleStateStore.Status.DISABLED -> "Disabled"
+            SpenBleStateStore.Status.PERMISSION_REQUIRED -> "Permission Needed"
+            else -> snapshot.formatPillText()
+        }
+
+        val (bgHex, strokeHex, textHex) = when (effectiveStatus) {
+            SpenBleStateStore.Status.CONNECTED -> Triple("#243B28", "#81C784", "#81C784")
+            SpenBleStateStore.Status.CONNECTING,
+            SpenBleStateStore.Status.CONFIGURING -> Triple("#3A331C", "#FFD54F", "#FFD54F")
+            SpenBleStateStore.Status.PERMISSION_REQUIRED,
+            SpenBleStateStore.Status.BLUETOOTH_OFF,
+            SpenBleStateStore.Status.UNAVAILABLE -> Triple("#3B2222", "#EF5350", "#EF5350")
+            SpenBleStateStore.Status.DOCKED,
+            SpenBleStateStore.Status.SLEEPING_IDLE,
+            SpenBleStateStore.Status.DISABLED -> Triple("#24242D", "#4DD0E1", "#C8C8D2")
+        }
+
+        tvSpenBlePill.text = text
+        tvSpenBlePill.setTextColor(Color.parseColor(textHex))
+        tvSpenBlePill.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 14f * d
+            setColor(Color.parseColor(bgHex))
+            setStroke((1f * d).toInt(), Color.parseColor(strokeHex))
+        }
     }
 
     private fun refreshStatus() {
@@ -179,5 +435,13 @@ class SettingsActivity : AppCompatActivity() {
             tvSafStatus.text = "SAF Fallback URI: not set (using direct path)"
             btnClearSaf.visibility = View.GONE
         }
+
+        val hasBtPerm = hasBluetoothConnectPermission()
+        tvBluetoothPermStatus.text = if (hasBtPerm) {
+            "Bluetooth Permission (BLUETOOTH_CONNECT): GRANTED ✓"
+        } else {
+            "Bluetooth Permission (BLUETOOTH_CONNECT): NOT GRANTED (required for S Pen BLE remote)"
+        }
+        btnGrantBluetooth.visibility = if (hasBtPerm) View.GONE else View.VISIBLE
     }
 }

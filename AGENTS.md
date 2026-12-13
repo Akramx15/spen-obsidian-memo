@@ -1,6 +1,6 @@
 # AGENTS.md — SpenObsidianMemo Maintenance & Hardware Handbook
 
-This document is the authoritative engineering handbook for AI agents and developers maintaining **SpenObsidianMemo** (`com.akram.spenmemo`) and its Galaxy S23 Ultra (`dm3q`) KernelSU bridge (`spen_obsidian_memo`).
+This document is the authoritative engineering handbook for AI agents and developers maintaining **SpenObsidianMemo** (`com.akram.spenmemo`, `v2.0.0` / `versionCode=4`) and its Galaxy S23 Ultra (`dm3q`) KernelSU bridge (`spen_obsidian_memo`, `v2.0.0` / `versionCode=200`).
 
 ---
 
@@ -9,26 +9,38 @@ This document is the authoritative engineering handbook for AI agents and develo
 ### Android App (`app/`)
 - **Package:** `com.akram.spenmemo` (`minSdk = 34`, `compileSdk = 36`, `targetSdk = 36`, AGP `9.4.1` with built-in Kotlin).
 - `app/src/main/java/com/akram/spenmemo/`:
-  - `MemoActivity.kt`: Lockscreen-safe (`setShowWhenLocked(true)`, `setTurnScreenOn(true)`) write-only memo activity handling `ACTION_CREATE_NOTE`. Manages dual Ink/Text modes, Jetpack Ink 1.0 `InProgressStrokesView`, `MotionEventPredictor`, S Pen hover + eraser cursor, compact `S/M/L` eraser popover, `ACTION_PEN_INSERTED` auto-save receiver, and session deduplication.
+  - `MemoActivity.kt`: Lockscreen-safe (`setShowWhenLocked(true)`, `setTurnScreenOn(true)`) write-only memo activity handling `ACTION_CREATE_NOTE`. Manages dual Ink/Text modes, Jetpack Ink 1.0 `InProgressStrokesView`, `MotionEventPredictor`, S Pen hover + eraser cursor, compact `S/M/L` eraser popover, `ACTION_PEN_INSERTED` auto-save receiver, session deduplication, and `MemoActivity.isForegroundActive` (`AtomicBoolean`) to suppress BLE remote actions while actively drawing/erasing.
   - `DryInkView.kt`: Renders finished Jetpack Ink `Stroke`s using `CanvasStrokeRenderer.create(true)` (mandatory on Adreno 740 — see Trap #1) plus the live S Pen hover / eraser circle overlay and 900 ms centered eraser-size preview ring.
-  - `SettingsActivity.kt`: Vault path picker/input, subfolder, export format (`SVG_MARKDOWN` vs `EXCALIDRAW`), palm rejection (`allow_finger_drawing`), auto-save on reinsert (`auto_save_on_pen_insert`), and screen-off wake toggle (`wake_screen_on_pen_detach`). Never shown on lockscreen.
+  - `SettingsActivity.kt`: Vault path picker/input, subfolder, export format (`SVG_MARKDOWN` vs `EXCALIDRAW`), palm rejection (`allow_finger_drawing`), auto-save on reinsert (`auto_save_on_pen_insert`), screen-off wake toggle (`wake_screen_on_pen_detach`), `open_memo_on_pen_detach`, and the **S Pen Remote & Air Actions** card (live BLE connection + battery % pill, `BLUETOOTH_CONNECT` status, `spen_remote_enabled`, `spen_air_gestures_enabled`, 10 gesture pickers + reset). Never shown on lockscreen.
   - `MemoPrefs.kt`: SharedPreferences wrapper backed by `/data/data/com.akram.spenmemo/shared_prefs/spen_memo_prefs.xml`. Generic fallback `DEFAULT_VAULT_PATH = "/storage/emulated/0/Documents/Obsidian"`.
   - `VaultWriter.kt`: Clean Obsidian naming (`YYYY-MM-DD - <Title>` for text notes with `(2)/(3)` collision handling; `YYYY-MM-DD - Memo N` for pure ink), session overwrite via `existingBaseName`, and direct filesystem / SAF writing.
   - `SvgExporter.kt`: Slim SVG exporter using 1.2 px Euclidean point thinning (preserving start/end), 1-decimal (`%.1f`) coordinate & width formatting, and omitting default `opacity="1.00"`.
   - `ExcalidrawExporter.kt`: Obsidian Excalidraw v2 format exporter.
-  - `MemoModels.kt`: Data models (`ToolKind`, `ExportFormat`, `CapturedPoint`, `CapturedStroke`, `ExportResult`). Launch routing lives in `MemoActivity.resolveOpenInInkMode(...)` (`MemoActivity.kt`).
+  - `MemoModels.kt`: Data models (`ToolKind`, `ExportFormat`, `CapturedPoint`, `CapturedStroke`, `ExportResult`). Launch routing lives in `MemoActivity.resolveOpenInInkMode(...)`.
   - `TestExportReceiver.kt`: Debug/QA broadcast receiver (`com.akram.spenmemo.ACTION_TEST_EXPORT`) for deterministic live export testing.
-- `app/src/test/java/com/akram/spenmemo/ExportersTest.kt`: JUnit 4 unit tests for naming, sanitization, collisions, sequential `Memo N`, slim SVG XML, Excalidraw v2, and launch routing.
+  - `spen/` (**Zero-Drain S Pen BLE Remote & Air Actions Engine**):
+    - `SpenGattConstants.kt`: Exact `0xFD6C` service UUID, characteristics (`BUTTON_EVENT`, `BATTERY_LEVEL`, `BATTERY_LEVEL_RAW`, `FIRMWARE_VERSION`, `MODE` [`0xFC`, `0x11`], `CHARGE_STATUS`, CCCD `0x2902`), and KSU IPC action constants.
+    - `SpenPacketDecoder.kt`: Pure Kotlin decoder handling single frames & `0xF0 <count>` batches (`0x03` down, `0x00` up, `0x0F`/`0x8F` held motion), ignoring `0x0E`/`0x8E` post-release tails & `0xFF` debug frames.
+    - `SpenGestureEngine.kt`: Pure Kotlin single-shot state machine accumulating full `(dx, dy)` paths from `0x03` to `0x00` (max 1 gesture per press-release), cancelling pending click timers on motion/long-press, handling `1x` (`380ms`), `2x` (`380ms`), `3x` (immediate on 3rd release), `Long Press` (`>=550ms`), Swipes (`net>=120 && straightness>=0.55`), and Circles (`|turn|>=270° && straightness<=0.50`).
+    - `SpenGattClient.kt`: Strict `gatt !== activeGatt` identity guard, serialized `GattOpQueue` with `3000ms` watchdog timeout, One UI setup sequence (`BATTERY_LEVEL` notify → `BUTTON_EVENT` notify → read `FIRMWARE_VERSION` → read `BATTERY_LEVEL` → **write `MODE=0xFC`** → `CHARGE_STATUS` notify → **write `MODE=0x11` STANDBY**), capped fresh-GATT exponential backoff (`1s, 2s, 4s, 8s`, max 4), logs under tag `SpenBle`.
+    - `SpenBleService.kt` + `SpenBleStateStore.kt`: Undocked-only `connectedDevice` foreground service (`android:exported="false"`, `START_NOT_STICKY`) with `RECEIVER_EXPORTED` dynamic receiver for `ACTION_PEN_DOCKED` (immediate disconnect + `stopSelf()`) and `ACTION_SCREEN_OFF` (5-min grace timer extended only while `AudioManager.isMusicActive`, then disconnects & stops). `ACTION_PEN_UNDOCKED` & `ACTION_SCREEN_ON` start/wake the service cleanly. Resolves MAC from `spen_mac` extra → bonded `SPEN` device → cached pref (**zero `su` calls**).
+    - `SpenAction.kt` + `SpenActionDispatcher.kt`: Native `AudioManager` media/volume dispatch, `OPEN_MEMO`, `LAUNCH_CAMERA`, and strictly whitelisted `Log.i("SpenMemoAction", "SYSKEY:<TOKEN>")` for `BACK`, `HOME`, `RECENTS`, `CAMERA_SHUTTER`, `SCREENSHOT`.
+- `app/src/test/java/com/akram/spenmemo/`:
+  - `ExportersTest.kt` (8 tests): naming, sanitization, collisions, sequential `Memo N`, slim SVG XML, Excalidraw v2, launch routing.
+  - `SpenBleEngineTest.kt` (15 tests): real `0xF0`/`0x0F`/`0x8F`/`0x00` hex packets, `0x0E`/`0x8E`/`0xFF` filtering, FW LE decode, 1x/2x/3x/long-press timing, 18-sample single-shot swipe regression, straightness/circle classification, MAC normalization.
 
 ### KernelSU Module (`ksu-module/`)
 Deployed on device to `/data/adb/modules/spen_obsidian_memo/`:
-- `module.prop`: Module metadata (`id=spen_obsidian_memo`, `version=1.2.1`, `versionCode=121`).
-- `service.sh`: Runs at `sys.boot_completed=1`. Enables `com.android.role.notes.enabled` overlay, sets `stylus_ever_used=1`, grants `MANAGE_EXTERNAL_STORAGE` appop, assigns `android.app.role.NOTES` to `com.akram.spenmemo`, applies Wacom W9020 low-power policy (`screen_off_memo_enable=0`, `aod_enable=0`, `aot_enable=0`, `epen_saving_mode=1`), sets `chmod 755` on helper binaries, and starts `spen-watch.sh` + `udfps-ignore-bridge.sh` detached via `busybox setsid`.
-- `spen-sw-watch`: **344-byte static AArch64 ELF binary** (no libc). Uses raw Linux syscalls (`openat`, `read(384)`, `write(1, "0\n"|"1\n", 2)`, `exit_group`) to read `struct input_event` (24 bytes) directly from `/dev/input/event*` (`sec_e-pen`), filtering `EV_SW (5)` / `SW_PEN_INSERTED (15)` with **0% idle CPU, 8 KB RSS, zero wakelocks, and zero stdio buffering** (see Trap #4).
-- `spen-watch.sh`: Single-instance `mksh` watcher reading both `spen-sw-watch` and `logcat -b events -v tag -s screen_toggled:I` over a single FIFO (`/data/local/tmp/spen_obsidian_memo.sw.fifo`). Mirrors Android display OFF/ON to `/sys/class/sec/sec_epen/enabled` (`"1,0"` / `"2,1"`) so `wez02.ko` executes `wacom_sleep_sequence()` (garage-only LPM `0x3B` + `enable_irq_wake(sec_epen_pdct)` when `wake_screen_on_pen_detach=true`, or `power/wakeup=disabled` when `false` — see Trap #7) and `wacom_wakeup_sequence()` on wake. Verifies ground-truth pen state via `/sys/class/sec/sec_epen/epen_insert` (`0`=OUT, `1`=IN), immediately wakes Wacom (`"2,1"`) + display (`KEYCODE_WAKEUP` + `0.15s` settle) on detach from sleep, launches `MemoActivity` with `EXTRA_FROM_SPEN_DETACH=true`, broadcasts `ACTION_PEN_INSERTED` on reinsert, and always restores `enabled=1` on stop/uninstall.
-- `qbt-wuhb-ctl`: **420-byte static AArch64 ELF binary** (no libc). Uses `pidfd_open` (434) + `pidfd_getfd` (438) + `ioctl` (29) to borrow `/dev/qbt2000_fd` from `android.hardware.biometrics.fingerprint-service.samsung` and issue `QBT2000_ENABLE_WUHB (26)` or `QBT2000_DISABLE_WUHB (27)`. Exit codes: `0`=ok, `1`=argc, `2`=bad cmd, `3`=pidfd_open fail, `4`=pidfd_getfd fail, `5`=ioctl non-zero.
-- `udfps-ignore-bridge.sh`: Single-instance `mksh` daemon blocking in `logcat -b system -s FingerprintProvider/default:D`. Mirrors `setIgnoreDisplayTouches set to true/false` to `QBT2000_DISABLE_WUHB`/`ENABLE_WUHB`, quietly ignoring transient `rc=1`/`rc=5` during screen-off/idle HAL transitions.
-- `action.sh` / `status.sh` / `uninstall.sh`: Control (`status|start|stop|restart|apply|test-launch`), diagnostics, and clean teardown.
+- `module.prop`: Module metadata (`id=spen_obsidian_memo`, `version=2.0.0`, `versionCode=200`).
+- `service.sh`: Runs at `sys.boot_completed=1`. Enables `com.android.role.notes.enabled` overlay, sets `stylus_ever_used=1`, grants `MANAGE_EXTERNAL_STORAGE`, `BLUETOOTH_CONNECT`, and `POST_NOTIFICATIONS`, assigns `android.app.role.NOTES` to `com.akram.spenmemo`, disables & stops `org.lineageos.spenactions` when `spen_remote_enabled != false` (clean single-GATT handoff), applies Wacom W9020 low-power policy (`screen_off_memo_enable=0`, `aod_enable=0`, `aot_enable=0`, `epen_saving_mode=1`), checks `epen_ble_charging_mode` and ONLY writes `1` once if `DISCHARGE` (`f9bc08af`-safe — see Trap #9), and starts `spen-watch.sh` + `udfps-ignore-bridge.sh` detached via `busybox setsid`.
+- `spen-sw-watch`: **344-byte static AArch64 ELF binary** (no libc). Reads `struct input_event` directly from `/dev/input/event*` (`sec_e-pen`), filtering `EV_SW (5)` / `SW_PEN_INSERTED (15)` with **0% idle CPU, 8 KB RSS, zero wakelocks, and zero stdio buffering** (see Trap #4).
+- `spen-watch.sh`: Single-instance `mksh` watcher reading `spen-sw-watch`, `logcat -b events -s screen_toggled:I`, and `logcat -b main --uid="$APP_UID" -s SpenMemoAction:I` over ONE FIFO (`/data/local/tmp/spen_obsidian_memo.sw.fifo`). Mirrors display OFF/ON to `/sys/class/sec/sec_epen/enabled` (`"1,0"` / `"2,1"`), reads `/mnt/vendor/efs/spen/blespen_addr` once (validated `XX:XX:XX:XX:XX:XX`), drives `SpenBleService` (`ACTION_PEN_UNDOCKED`, `ACTION_SCREEN_ON`, `ACTION_SCREEN_OFF`, `ACTION_PEN_DOCKED`), respects `open_memo_on_pen_detach`, `wake_screen_on_pen_detach`, and `spen_remote_enabled`, and dispatches the 5 strictly whitelisted literal keycodes (`4`, `3`, `187`, `27`, `120`) authenticated by `logd --uid`.
+- `qbt-wuhb-ctl`: **420-byte static AArch64 ELF binary** (no libc). Uses `pidfd_open` + `pidfd_getfd` + `ioctl` to invoke `QBT2000_ENABLE_WUHB (26)` / `QBT2000_DISABLE_WUHB (27)` on `/dev/qbt2000_fd`.
+- `udfps-ignore-bridge.sh`: Single-instance `mksh` daemon blocking in `logcat -b system -s FingerprintProvider/default:D`.
+- `action.sh` / `status.sh` / `uninstall.sh`: Control (`status|start|stop|restart|apply|restore-stock|test-launch`), diagnostics (including BLE handoff & charging mode), and clean teardown (**`uninstall.sh` always stops `SpenBleService`, re-enables `org.lineageos.spenactions`, and restores Wacom `enabled="2,1"`**).
+
+### Upstream Maintainer Documentation (`docs/`)
+- `docs/UPSTREAM_EVOX_DM3Q_REPORT.md`: Clean, hardware-verified upstream report and C/C++/Java patch specs for Evolution X `dm3q` covering `wez02.ko`, QBT2608 fingerprint HAL, `packages/SPenActions`, and `ROLE_NOTES` overlay.
 
 ---
 
@@ -61,8 +73,11 @@ If `ssh phone` times out because the phone IP changed, auto-resolve first:
 powershell -ExecutionPolicy Bypass -File "C:\Users\A\.gemini\antigravity\scratch\phone-mount\resolve-phone.ps1" -UpdateConfig
 ```
 
-Deploy APK + KSU module:
+Deploy APK + KSU module (stop running daemons first so `spen-sw-watch` / `qbt-wuhb-ctl` aren't busy on overwrite):
 ```powershell
+# Stop running daemons before uploading helper binaries
+ssh -n phone "/system/bin/sh /data/adb/modules/spen_obsidian_memo/action.sh stop"
+
 # Upload & install APK
 scp app\build\outputs\apk\release\app-release.apk phone:/data/local/tmp/spenmemo.apk
 ssh -n phone "pm install -r /data/local/tmp/spenmemo.apk && rm -f /data/local/tmp/spenmemo.apk"
@@ -76,49 +91,55 @@ ssh -n phone "/system/bin/sh /data/adb/modules/spen_obsidian_memo/action.sh appl
 
 Diagnostics & live verification:
 ```powershell
-# Full health check (daemons, CPU/RSS, overlay, ROLE_NOTES, appops, wake toggle, recent logs)
+# Full health check (daemons, CPU/RSS, Wacom, BLE handoff, stock SPenActions state, recent logs)
 ssh -n phone "/system/bin/sh /data/adb/modules/spen_obsidian_memo/status.sh"
 
-# Test lockscreen launch
-ssh -n phone "/system/bin/sh /data/adb/modules/spen_obsidian_memo/action.sh test-launch"
+# Inspect live S Pen BLE lifecycle logs
+ssh -n phone "logcat -d -s SpenBle:* SpenMemoAction:* | tail -n 40"
+
+# Verify zero active GATT link when pen is docked
+ssh -n phone "dumpsys bluetooth_manager | grep -A 8 -E 'GATT|Spen|SPEN'"
 
 # Check idle wakelocks (should be empty for our daemons)
 ssh -n phone "cat /sys/power/wake_lock"
 ```
 
-> **PowerShell 5.1 Quoting Note:** When invoking `ssh phone '...'` from Windows PowerShell 5.1, PowerShell strips embedded double quotes before passing arguments to OpenSSH. For multi-line or quoted remote scripts, write an LF-normalized `.sh` file locally, `scp` it to `/data/local/tmp/`, run it, and delete it.
+> **PowerShell 5.1 Quoting Note:** When invoking `ssh phone '...'` from Windows PowerShell 5.1, PowerShell strips embedded double quotes before passing arguments to OpenSSH. Prefer single-quoted PowerShell strings or upload an LF-normalized `.sh` script to `/data/local/tmp/`, run it, and delete it.
 
 ---
 
 ## 4. Verified Hardware & OS Traps (DO NOT REGRESS!)
 
 1. **Adreno 740 / Android 17 `Canvas.drawMesh` Blank Dry Ink:**
-   - Default `CanvasStrokeRenderer.create()` uses hardware `Canvas.drawMesh`, which renders completely invisible/blank strokes after ink dries on Adreno 740 / Evolution X Android 17.
-   - **Fix:** ALWAYS use `CanvasStrokeRenderer.create(forcePathRendering = true)` in `DryInkView.kt` AND pair handoff from `InProgressStrokesView` with `runAfterNextDraw` so wet ink never flickers or disappears before dry ink commits.
+   - Default `CanvasStrokeRenderer.create()` uses hardware `Canvas.drawMesh`, which renders invisible strokes after drying on Adreno 740 / Evolution X Android 17.
+   - **Fix:** ALWAYS use `CanvasStrokeRenderer.create(forcePathRendering = true)` in `DryInkView.kt` paired with `runAfterNextDraw`.
 
 2. **AOSP SystemUI `NoteTaskController` Forces `EXTRA_USE_STYLUS_MODE=true`:**
-   - Tapping the lockscreen quick-affordance note button causes AOSP `NoteTaskController` to launch `ACTION_CREATE_NOTE` with `android.intent.extra.USE_STYLUS_MODE=true` and flags `0x18880000` (`FLAG_ACTIVITY_NEW_DOCUMENT`).
-   - **Fix:** Do NOT rely on `EXTRA_USE_STYLUS_MODE` to distinguish S Pen detach from the lockscreen button. `spen-watch.sh` explicitly passes `--ez com.akram.spenmemo.EXTRA_FROM_SPEN_DETACH true`, and `MemoActivity.resolveOpenInInkMode(...)` opens Ink Mode only when `EXTRA_FROM_SPEN_DETACH=true` (and Text Mode for lockscreen button / launcher).
+   - Tapping the lockscreen quick-affordance note button sends `EXTRA_USE_STYLUS_MODE=true` with `FLAG_ACTIVITY_NEW_DOCUMENT (0x18880000)`.
+   - **Fix:** Distinguish S Pen detach exclusively via `com.akram.spenmemo.EXTRA_FROM_SPEN_DETACH=true` in `MemoActivity.resolveOpenInInkMode(...)`.
 
 3. **Android `cmd` Fails with `rc=2` (`Failed transaction`) When stdin Is a FIFO:**
-   - Running `/system/bin/cmd activity ...` inside a `while read ... < "$FIFO"` loop inherits the FIFO as fd 0, causing Binder transactions to fail with `rc=2`.
-   - **Fix:** ALWAYS redirect `</dev/null` on every `cmd`, `dumpsys`, `input`, and `qbt-wuhb-ctl` call inside daemon loops, and explicitly export `PATH="/system/bin:/system/xbin:/vendor/bin:$PATH"`.
+   - **Fix:** ALWAYS redirect `</dev/null` on every `cmd`, `pm`, `am`, `dumpsys`, `input`, and `qbt-wuhb-ctl` call inside daemon loops, and explicitly export `PATH="/system/bin:/system/xbin:/vendor/bin:$PATH"`.
 
 4. **Samsung `wacom_w90xx` (`wez02.ko`) Inverted Polarity & `getevent` 4 KB Stdio Buffering Trap:**
-   - **Inverted Polarity:** Samsung's `wez02` driver reports `SW_PEN_INSERTED` with inverted polarity vs standard Linux (`raw 1` = pen OUT, `raw 0` = pen IN). Always treat `/sys/class/sec/sec_epen/epen_insert` (`0` = OUT, `1` = IN) as ground truth.
-   - **Screen-Off Wakeup Bug (`toolbox getevent`):** Android's `/system/bin/getevent` (`toolbox`) calls `printf()` without `fflush(stdout)` or `setvbuf()`. When piped to a FIFO/pipe (`!isatty(1)`), bionic libc switches `stdout` to 4096-byte block buffering. Pulling out the S Pen while the screen is OFF emits only 38 bytes (`EV_SW` + `EV_SYN`) with zero hover/touch traffic — trapping the event in `getevent`'s buffer until the user manually wakes the screen!
-   - **Fix:** NEVER pipe `getevent` in `spen-watch.sh`. Always use our unbuffered static syscall binary `spen-sw-watch`, which writes `"0\n"` / `"1\n"` via raw `write(1, ..., 2)` in < 0.1 ms, then `spen-watch.sh` sends `KEYCODE_WAKEUP` + `0.15s` settle + `cmd activity start-activity` (with a post-launch `mWakefulness` retry check) when `wake_screen_on_pen_detach` is enabled (default `true`).
+   - **Inverted Polarity:** `wez02` reports `SW_PEN_INSERTED` inverted (`raw 1` = pen OUT, `raw 0` = pen IN). Always treat `/sys/class/sec/sec_epen/epen_insert` (`0` = OUT, `1` = IN) as ground truth.
+   - **Buffering Trap:** NEVER pipe `toolbox getevent` in `spen-watch.sh`. Always use `spen-sw-watch` (unbuffered `write(1, ..., 2)`).
 
 5. **S23 Ultra Samsung Fingerprint AIDL HAL Stubs `setIgnoreDisplayTouches`:**
-   - On Evolution X for `dm3q`, `android.hardware.biometrics.fingerprint-service.samsung` stubs `ISession::setIgnoreDisplayTouches`, leaving the `QBT2608` ultrasonic sensor's Wake-Up-Host-Back (WUHB) hardware IRQ armed while `MemoActivity` occludes Keyguard — causing constant "Press firmly on the sensor" chipbars while typing.
-   - **Fix:** `udfps-ignore-bridge.sh` blocks on `logcat -b system -s FingerprintProvider/default:D` and uses `qbt-wuhb-ctl` (`pidfd_open` + `pidfd_getfd` + `ioctl`) to invoke `QBT2000_DISABLE_WUHB (27)` when `setIgnoreDisplayTouches=true` and `QBT2000_ENABLE_WUHB (26)` when `false`. Treat `rc=1` (HAL fd closed) and `rc=5` (QBT2608 already powered off during screen-off transitions) as normal no-ops without warning spam.
+   - `udfps-ignore-bridge.sh` + `qbt-wuhb-ctl` bridges `FingerprintProvider/default:D` logs to `QBT2000_DISABLE_WUHB (27)` / `ENABLE_WUHB (26)` on `/dev/qbt2000_fd`, treating `rc=1`/`rc=5` during screen-off transitions as normal no-ops.
 
 6. **Lockscreen Write-Only Security Invariant:**
-   - `MemoActivity` runs above keyguard (`showWhenLocked=true`) with `MANAGE_EXTERNAL_STORAGE`.
-   - **Rule:** `MemoActivity` MUST remain strictly **write-only**. Never add file browsers, recent-note lists, vault content readers, or search UI to `MemoActivity`. Sequential pure-ink naming (`YYYY-MM-DD - Memo N`) is allowed to call `File.exists()` only.
+   - `MemoActivity` MUST remain strictly **write-only** (never read, search, or list vault contents; `File.exists()` only for sequential `Memo N` naming).
 
-7. **Samsung `wez02.ko` (`wacom_w90xx`) Missing Panel Notifier & Screen-Off `sec_epen_pdct` Deep Sleep Wakeup Trap (CRITICAL):**
-   - **Root Cause (Verified from `/vendor_dlkm/lib/modules/wez02.ko` disassembly):** Unlike the touchscreen (`stm_ts_spi`, which hooks a DRM panel notifier), `wez02.ko` has **NO display/panel notifier** — its `wacom_sleep_sequence()` is called **exclusively** via `wacom_i2c_input_close()` when userspace writes `"1,0"` to `/sys/class/sec/sec_epen/enabled` (or `"0"` to `input*/enabled`), and `irq_set_irq_wake(irq_pdct, 1)` (arming `IRQ 383` / `msmgpio 137` `sec_epen_pdct` as a SoC wakeup source) is called **exclusively** inside `wacom_sleep_sequence()` (and disarmed inside `wacom_wakeup_sequence()`).
-   - On Evolution X / AOSP, nothing in userspace writes `/sys/class/sec/sec_epen/enabled` on screen OFF/ON. As a result: (a) `/sys/kernel/irq/383/wakeup` stayed `disabled` forever, so Qualcomm PDC/TLMM masked `sec_epen_pdct` during SoC Deep Sleep and pulling out the S Pen produced **zero** interrupts/events; and (b) the Wacom W9020 digitizer remained in active `lcd on` normal mode (`survey_mode=0`) even while the screen was OFF!
-   - **Battery & Deep Sleep Policy (NEVER enable `screen_off_memo_enable=1`!):** Setting `screen_off_memo_enable=1` (or `aod_enable=1` / `aot_enable=1`) sets bit `0x04` (`aop on`) in `function_set`, forcing `wacom_select_survey_mode(0)` into AOP EMR screen-scanning mode (`0x2b`/`0x2e`). Keeping AOP OFF (`0`) + `epen_saving_mode=1` + mirroring `screen_toggled: 0` → `echo "1,0" > /sys/class/sec/sec_epen/enabled` puts W9020 into **garage-only LPM (`mode=2`, `cmd 0x3B`, EMR digitizer array OFF)** AND arms `IRQ 383` (`sec_epen_pdct`) for Deep Sleep wakeup (`suspend_stats/success` increments normally, `/sys/power/wake_lock` stays empty, `0` spurious `irq 382` interrupts during sleep).
-   - **Balanced `irq_set_irq_wake` Invariant:** When `wake_screen_on_pen_detach=false`, set `/sys/class/sec/sec_epen/input/device/power/wakeup` to `disabled` **only while `enabled == 1`** (before writing `"1,0"`), and NEVER modify `power/wakeup` while `enabled == 0` so `wacom_sleep_sequence()` and `wacom_wakeup_sequence()` always keep `enable_irq_wake`/`disable_irq_wake` refcounts balanced. Always restore `"2,1"` in `cleanup()` and `uninstall.sh`.
+7. **Samsung `wez02.ko` Missing Panel Notifier & Screen-Off `sec_epen_pdct` Deep Sleep Wakeup Trap:**
+   - `wez02.ko` has NO DRM panel notifier; `wacom_sleep_sequence()` (`0x3B` garage-only LPM + `enable_irq_wake(IRQ 383)`) ONLY runs when userspace writes `"1,0"` to `/sys/class/sec/sec_epen/enabled` (`"2,1"` to wake).
+   - Keep `screen_off_memo_enable=0`, `aod_enable=0`, `aot_enable=0`, `epen_saving_mode=1` (NEVER enable AOP scanning by default). Only modify `input/device/power/wakeup` while `enabled == 1` to keep `irq_set_irq_wake` refcounts balanced, and always restore `"2,1"` in `cleanup()` and `uninstall.sh`.
+
+8. **Stock `org.lineageos.spenactions` Platform-Key Constraint, Dual-GATT Collision & 24/7 Idle Drain:**
+   - Stock `SPenActions.apk` uses `sharedUserId="android.uid.system"` signed with the ROM maintainer's private platform key — it cannot be replaced in-place via a KSU APK overlay without breaking PackageManager signature verification.
+   - Running a second GATT client alongside stock `org.lineageos.spenactions` causes dual notification delivery (double-fire), and leaving stock `SPenActions` enabled holds a 24/7 docked GATT link without One UI `MODE = 0xFC`/`0x11` standby (~28 mAh/day BT radio drain).
+   - **Fix:** `service.sh` disables `org.lineageos.spenactions` + its `.SPenActionsService`/`.BootReceiver` components AND calls `am stopservice --user 0 org.lineageos.spenactions/.SPenActionsService` (mandatory because `android:persistent="true"` ignores `am force-stop` and stays alive until stopped or rebooted; `uninstall.sh` cleanly re-enables all three), then restores `epen_ble_charging_mode=1` once if teardown left it `DISCHARGE`. `SpenGattClient` enforces `@Volatile activeGatt` + writes `MODE = 0xFC` and `0x11`, and `SpenBleService` runs **ONLY while undocked** (closing GATT immediately on `ACTION_PEN_DOCKED`).
+
+9. **Evolution X `kernel_samsung_sm8550` Commit `f9bc08af` Boolean `epen_ble_charging_mode` Trap:**
+   - Commit `f9bc08af` (`2026-08-10`) changed `/sys/class/sec/sec_epen/epen_ble_charging_mode` to a boolean (`wac_i2c->charging = !!retval`): **any** non-zero write (`1`, `2`, `3`, `5`, `8`) runs 5 I2C commands + ~1.2 s sleep (`RESET -> DSPX [exits survey LPM!] -> ENABLE -> START -> KEEP_ON`), resetting the S Pen BLE radio. `wez02.ko` already auto-charges on every dock via `wacom_interrupt_pdct()` and auto-stops on `GCF_PACKET`.
+   - **Fix:** NEVER send raw `5`/`3`/`8` writes or write `1` on reconnect. At boot in `service.sh`, read `epen_ble_charging_mode` first and write `1` **ONCE** strictly if it reads `DISCHARGE`.

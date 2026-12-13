@@ -39,6 +39,7 @@ import androidx.ink.strokes.StrokeInput
 import androidx.input.motionprediction.MotionEventPredictor
 import java.util.Date
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sin
 
 /**
@@ -261,6 +262,7 @@ class MemoActivity : AppCompatActivity(), InProgressStrokesFinishedListener {
 
     override fun onResume() {
         super.onResume()
+        isForegroundActive.set(true)
         if (isTextMode && pendingShowIme) {
             etQuickText.removeCallbacks(imeFallbackRunnable)
             etQuickText.postDelayed(imeFallbackRunnable, 140L)
@@ -276,11 +278,13 @@ class MemoActivity : AppCompatActivity(), InProgressStrokesFinishedListener {
     }
 
     override fun onPause() {
+        isForegroundActive.set(false)
         dryInkView.clearOverlays()
         super.onPause()
     }
 
     override fun onDestroy() {
+        isForegroundActive.set(false)
         tvStatusPill.removeCallbacks(hidePillRunnable)
         etQuickText.removeCallbacks(imeFallbackRunnable)
         try {
@@ -1126,6 +1130,12 @@ class MemoActivity : AppCompatActivity(), InProgressStrokesFinishedListener {
         const val ACTION_TEST_DRAW_PREVIEW = "com.akram.spenmemo.ACTION_TEST_DRAW_PREVIEW"
         const val EXTRA_TEST_DRAW = "com.akram.spenmemo.EXTRA_TEST_DRAW"
         const val EXTRA_FROM_SPEN_DETACH = "com.akram.spenmemo.EXTRA_FROM_SPEN_DETACH"
+
+        /**
+         * Foreground guard checked by [com.akram.spenmemo.spen.SpenBleService] so holding the
+         * S Pen side button to erase ink never triggers BLE media/system actions.
+         */
+        val isForegroundActive = AtomicBoolean(false)
 
         internal fun resolveOpenInInkMode(
             flags: Int,

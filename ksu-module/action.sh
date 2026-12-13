@@ -14,6 +14,8 @@ FIFO_SW="/data/local/tmp/spen_obsidian_memo.sw.fifo"
 UDFPS_PIDFILE="/data/local/tmp/spen_udfps_bridge.pid"
 UDFPS_CHILDFILE="/data/local/tmp/spen_udfps_bridge.children"
 UDFPS_FIFO="/data/local/tmp/spen_udfps_bridge.log.fifo"
+PKG="com.akram.spenmemo"
+STOCK_SPEN_PKG="org.lineageos.spenactions"
 BB="/data/adb/ksu/bin/busybox"
 
 stop_one_daemon() {
@@ -63,7 +65,8 @@ start_daemon() {
 case "${1:-status}" in
     stop)
         stop_daemon
-        echo "spen-watch stopped."
+        /system/bin/cmd activity broadcast --user 0 -a com.akram.spenmemo.ACTION_PEN_DOCKED -p "$PKG" </dev/null >/dev/null 2>&1
+        echo "spen-watch & SpenBleService stopped."
         ;;
     start)
         start_daemon
@@ -79,6 +82,16 @@ case "${1:-status}" in
         /system/bin/sh "$MODDIR/service.sh"
         sleep 1
         /system/bin/sh "$MODDIR/status.sh"
+        ;;
+    restore-stock)
+        stop_daemon
+        /system/bin/cmd activity broadcast --user 0 -a com.akram.spenmemo.ACTION_PEN_DOCKED -p "$PKG" </dev/null >/dev/null 2>&1
+        if /system/bin/pm path "$STOCK_SPEN_PKG" >/dev/null 2>&1; then
+            /system/bin/pm enable --user 0 "$STOCK_SPEN_PKG" >/dev/null 2>&1
+            /system/bin/pm enable --user 0 "$STOCK_SPEN_PKG/.BootReceiver" >/dev/null 2>&1
+            /system/bin/pm enable --user 0 "$STOCK_SPEN_PKG/.SPenActionsService" >/dev/null 2>&1
+            echo "Restored stock $STOCK_SPEN_PKG (rc=$?)."
+        fi
         ;;
     test-launch)
         /system/bin/cmd activity start-activity --user 0 \
