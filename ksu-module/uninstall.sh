@@ -44,6 +44,14 @@ for proc in /proc/[0-9]*; do
     esac
 done
 
+# Restore Wacom W9020 to awake default state on uninstall
+EPEN_DIR="/sys/class/sec/sec_epen"
+if [ -r "$EPEN_DIR/enabled" ] && [ "$(cat "$EPEN_DIR/enabled" 2>/dev/null)" = "0" ]; then
+    echo "2,1" > "$EPEN_DIR/enabled" 2>/dev/null
+fi
+[ -w "$EPEN_DIR/input/device/power/wakeup" ] && echo enabled > "$EPEN_DIR/input/device/power/wakeup" 2>/dev/null
+[ -w "$EPEN_DIR/epen_saving_mode" ] && echo 0 > "$EPEN_DIR/epen_saving_mode" 2>/dev/null
+
 rm -f "$PIDFILE" "$CHILDFILE" "$LOGFILE" "$LOGFILE.tmp" "$FIFO_RAW" "$FIFO_SW" \
       "$TMPDIR/spen_udfps_bridge.pid" "$TMPDIR/spen_udfps_bridge.children" "$TMPDIR/spen_udfps_bridge.log.fifo"
 exit 0

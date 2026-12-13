@@ -16,7 +16,8 @@ A zero-bloat, **120Hz Jetpack Ink 1.0** S Pen quick-memo app and **KernelSU hard
   - Optional `.excalidraw.md` v2 export format.
   - Session deduplication: saving multiple times or auto-saving on S Pen reinsertion updates the same note cleanly.
 - **Zero-Battery KernelSU Hardware Bridge (`ksu-module/`):**
-  - `spen-sw-watch` (344-byte static AArch64 syscall binary) blocks in kernel `read()` on `/dev/input/event*` (`sec_e-pen`) with **0% idle CPU**, **zero stdio buffering**, and **zero wakelocks** — wakes the display even from screen-off (`Asleep`/`Dozing`) on S Pen detach (configurable via Settings toggle `wake_screen_on_pen_detach`, default ON).
+  - `spen-sw-watch` (344-byte static AArch64 syscall binary) blocks in kernel `read()` on `/dev/input/event*` (`sec_e-pen`) with **0% idle CPU**, **zero stdio buffering**, and **zero wakelocks**, while `spen-watch.sh` mirrors Android `screen_toggled` display OFF/ON events to Samsung's Wacom W9020 driver (`/sys/class/sec/sec_epen/enabled`: `"1,0"` / `"2,1"`).
+  - **Screen-Off Deep Sleep Wake & Battery Optimization:** Forces Wacom W9020 (`wez02.ko`) into **garage-only LPM (`0x3B`, EMR digitizer array OFF, AOP scanning disabled)** with `epen_saving_mode=1` and arms `sec_epen_pdct` (`IRQ 383`, `msmgpio 137`) as a hardware SoC wakeup source only when `wake_screen_on_pen_detach` is enabled (default ON) — keeping SoC Deep Sleep 100% intact and actually *saving* battery over stock Evolution X (which otherwise leaves the Wacom digitizer in active `lcd on` normal mode during sleep).
   - `udfps-ignore-bridge.sh` + `qbt-wuhb-ctl` bridges Android's `setIgnoreDisplayTouches` to Qualcomm/Samsung `QBT2608` ultrasonic fingerprint WUHB hardware ioctls (`DISABLE_WUHB=27` / `ENABLE_WUHB=26`), eliminating spurious lockscreen fingerprint chipbars while typing over keyguard.
 
 ## Project Layout
@@ -33,10 +34,10 @@ spen-obsidian-memo/
 │       ├── SvgExporter.kt           # Compact 1.2px-thinned 1-decimal SVG generator
 │       ├── ExcalidrawExporter.kt    # Obsidian Excalidraw v2 JSON/Markdown generator
 │       └── MemoModels.kt            # ToolKind, ExportFormat, CapturedPoint, CapturedStroke, ExportResult
-├── ksu-module/              # KernelSU / Magisk module (spen_obsidian_memo v1.2.0)
+├── ksu-module/              # KernelSU / Magisk module (spen_obsidian_memo v1.2.1)
 │   ├── module.prop
-│   ├── service.sh           # Boot-time overlay, ROLE_NOTES, MANAGE_EXTERNAL_STORAGE, daemons
-│   ├── spen-watch.sh        # S Pen detach/insert dispatcher + screen-off wake handler
+│   ├── service.sh           # Boot-time overlay, ROLE_NOTES, MANAGE_EXTERNAL_STORAGE, Wacom policy, daemons
+│   ├── spen-watch.sh        # S Pen detach/insert dispatcher + Wacom W9020 sleep/wake & Deep Sleep IRQ bridge
 │   ├── spen-sw-watch        # Unbuffered static ARM64 evdev EV_SW/SW_PEN_INSERTED filter
 │   ├── udfps-ignore-bridge.sh # Logd-blocking bridge for QBT2608 WUHB mute/unmute
 │   ├── qbt-wuhb-ctl         # Static ARM64 pidfd_getfd + ioctl helper for /dev/qbt2000_fd

@@ -1,6 +1,8 @@
 #!/system/bin/sh
-# spen-watch.sh — Zero-battery, zero-latency S Pen evdev switch watcher (mksh compatible)
-# Blocks in kernel read() via unbuffered spen-sw-watch (0% CPU, zero stdio buffering, zero wakelocks).
+# spen-watch.sh — Zero-battery, zero-latency S Pen evdev switch watcher & Wacom W9020 sleep/wake bridge (mksh)
+# Blocks in kernel read() via unbuffered spen-sw-watch + logd screen_toggled socket (0% CPU, zero wakelocks).
+# Mirrors Android display OFF/ON to /sys/class/sec/sec_epen/enabled ("1,0" / "2,1") so wez02.ko enters
+# garage-only LPM (0x3B, EMR array OFF) and arms sec_epen_pdct IRQ as a SoC wakeup source during Deep Sleep.
 if [ -z "${KSH_VERSION:-}" ] && [ -x /system/bin/sh ]; then
     exec /system/bin/sh "$0" "$@"
 fi
@@ -20,10 +22,19 @@ PKG="com.akram.spenmemo"
 ACTIVITY="com.akram.spenmemo/.MemoActivity"
 ACTION_PEN_INSERTED="com.akram.spenmemo.ACTION_PEN_INSERTED"
 PREFS_XML="/data/data/com.akram.spenmemo/shared_prefs/spen_memo_prefs.xml"
-SYSFS_INSERT="/sys/class/sec/sec_epen/epen_insert"
+
+SYSFS_EPEN_DIR="/sys/class/sec/sec_epen"
+SYSFS_INSERT="$SYSFS_EPEN_DIR/epen_insert"
+SYSFS_ENABLED="$SYSFS_EPEN_DIR/enabled"
+SYSFS_SAVING="$SYSFS_EPEN_DIR/epen_saving_mode"
+SYSFS_SOM="$SYSFS_EPEN_DIR/screen_off_memo_enable"
+SYSFS_AOD="$SYSFS_EPEN_DIR/aod_enable"
+SYSFS_AOT="$SYSFS_EPEN_DIR/aot_enable"
+SYSFS_WAKEUP="$SYSFS_EPEN_DIR/input/device/power/wakeup"
 MAX_LOG_BYTES=65536
 
 WATCH_PID=""
+SCREEN_PID=""
 RUNNING=1
 CLEANED=0
 
@@ -59,6 +70,10 @@ stop_children() {
         kill "$WATCH_PID" 2>/dev/null
         WATCH_PID=""
     fi
+    if [ -n "$SCREEN_PID" ]; then
+        kill "$SCREEN_PID" 2>/dev/null
+        SCREEN_PID=""
+    fi
     if [ -f "$CHILDFILE" ]; then
         while IFS= read -r cp; do
             case "$cp" in
@@ -71,11 +86,73 @@ stop_children() {
     rm -f "$FIFO_RAW" "$FIFO_SW"
 }
 
+read_wacom_enabled() {
+    if [ -r "$SYSFS_ENABLED" ]; then
+        IFS= read -r val < "$SYSFS_ENABLED" 2>/dev/null
+        case "$val" in
+            0|1) echo "$val"; return 0 ;;
+        esac
+    fi
+    return 1
+}
+
+should_wake_on_detach() {
+    # Default ON (return 0) unless explicitly disabled in app SharedPreferences
+    if [ -r "$PREFS_XML" ]; then
+        if /system/bin/grep -q 'name="wake_screen_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null; then
+            return 1
+        fi
+    fi
+    return 0
+}
+
+wacom_init_policy() {
+    # Disable AOP EMR scanning during screen-off; enable native garage-only power saving (0x3B)
+    [ -w "$SYSFS_SOM" ] && echo 0 > "$SYSFS_SOM" 2>/dev/null
+    [ -w "$SYSFS_AOD" ] && echo 0 > "$SYSFS_AOD" 2>/dev/null
+    [ -w "$SYSFS_AOT" ] && echo 0 > "$SYSFS_AOT" 2>/dev/null
+    [ -w "$SYSFS_SAVING" ] && echo 1 > "$SYSFS_SAVING" 2>/dev/null
+}
+
+wacom_enter_sleep() {
+    [ -w "$SYSFS_ENABLED" ] || return 0
+    cur_en=$(read_wacom_enabled)
+    # Never alter power/wakeup while already in sleep_sequence (keeps irq_set_irq_wake balanced)
+    [ "$cur_en" = "0" ] && return 0
+
+    if should_wake_on_detach; then
+        [ -w "$SYSFS_WAKEUP" ] && echo enabled > "$SYSFS_WAKEUP" 2>/dev/null
+        wake_mode="enabled"
+    else
+        [ -w "$SYSFS_WAKEUP" ] && echo disabled > "$SYSFS_WAKEUP" 2>/dev/null
+        wake_mode="disabled"
+    fi
+
+    # Triggers wacom_i2c_input_close -> wacom_sleep_sequence:
+    # garage-only LPM (0x3B) + enable_irq_wake(sec_epen_pdct) iff power/wakeup=enabled
+    echo "1,0" > "$SYSFS_ENABLED" 2>/dev/null
+    log_msg "wacom_sleep: enabled=0 power_wakeup=$wake_mode"
+}
+
+wacom_enter_wake() {
+    [ -w "$SYSFS_ENABLED" ] || return 0
+    cur_en=$(read_wacom_enabled)
+    [ "$cur_en" = "1" ] && return 0
+
+    # Triggers wacom_i2c_input_open -> wacom_wakeup_sequence:
+    # balanced disable_irq_wake + normal mode (0x2D) when pen OUT / garage-only (0x3B) when pen IN
+    echo "2,1" > "$SYSFS_ENABLED" 2>/dev/null
+    log_msg "wacom_wake: enabled=1"
+}
+
 cleanup() {
     [ "$CLEANED" -eq 1 ] && return 0
     CLEANED=1
     RUNNING=0
     stop_children
+    # Always restore Wacom awake state so stopping/disabling module never leaves digitizer asleep
+    wacom_enter_wake
+    [ -w "$SYSFS_WAKEUP" ] && echo enabled > "$SYSFS_WAKEUP" 2>/dev/null
     if [ -f "$PIDFILE" ]; then
         IFS= read -r cur_pid < "$PIDFILE" 2>/dev/null
         if [ "$cur_pid" = "$$" ]; then
@@ -126,24 +203,28 @@ read_pen_insert_sysfs() {
     return 1
 }
 
-should_wake_on_detach() {
-    # Default ON (return 0) unless explicitly disabled in app SharedPreferences
-    if [ -r "$PREFS_XML" ]; then
-        if /system/bin/grep -q 'name="wake_screen_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null; then
-            return 1
-        fi
-    fi
-    return 0
-}
-
 get_wakefulness() {
     /system/bin/dumpsys power </dev/null 2>/dev/null | /system/bin/grep -m1 'mWakefulness='
+}
+
+wacom_sync_initial_state() {
+    wacom_init_policy
+    init_wake=$(get_wakefulness)
+    case "$init_wake" in
+        *Awake*)
+            wacom_enter_wake
+            ;;
+        *)
+            wacom_enter_sleep
+            ;;
+    esac
 }
 
 handle_pen_detach() {
     wake_line=$(get_wakefulness)
     case "$wake_line" in
         *Awake*)
+            wacom_enter_wake
             log_msg "event: PEN DETACHED (Awake) -> launching $ACTIVITY"
             ;;
         *)
@@ -151,6 +232,8 @@ handle_pen_detach() {
                 log_msg "event: PEN DETACHED (${wake_line:-unknown}) & wake_screen_on_pen_detach=false -> skipping"
                 return 0
             fi
+            # Wake Wacom digitizer immediately into normal mode (0x2D) in parallel with display wakeup
+            wacom_enter_wake
             log_msg "event: PEN DETACHED (${wake_line:-unknown}) -> sending KEYCODE_WAKEUP & launching $ACTIVITY"
             /system/bin/input keyevent KEYCODE_WAKEUP </dev/null >/dev/null 2>&1
             /system/bin/sleep 0.15
@@ -232,7 +315,8 @@ fi
 
 LAST_STATE=$(read_pen_insert_sysfs)
 [ -n "$LAST_STATE" ] || LAST_STATE="unknown"
-log_msg "started (pid=$$, dev=$DEV, watcher=spen-sw-watch, initial_epen_insert=$LAST_STATE)"
+wacom_sync_initial_state
+log_msg "started (pid=$$, dev=$DEV, watcher=spen-sw-watch+screen_toggled, initial_epen_insert=$LAST_STATE)"
 
 while [ "$RUNNING" -eq 1 ] && module_enabled; do
     stop_children
@@ -242,17 +326,37 @@ while [ "$RUNNING" -eq 1 ] && module_enabled; do
         continue
     fi
 
-    # Kernel-blocking, zero-stdio-buffering evdev switch filter (EV_SW / SW_PEN_INSERTED)
+    # 1. Kernel-blocking, zero-stdio-buffering evdev switch filter (EV_SW / SW_PEN_INSERTED)
     "$WATCHER" "$DEV" </dev/null > "$FIFO_SW" 2>/dev/null &
     WATCH_PID=$!
-    printf '%s\n' "$WATCH_PID" > "$CHILDFILE"
 
-    while IFS= read -r ev_val; do
-        case "$ev_val" in
-            0|1) ;;
-            *) continue ;;
-        esac
+    # 2. Zero-CPU logd socket watcher for Android display OFF/ON (mirrors to wez02.ko sleep/wake)
+    since_ts=$(date '+%m-%d %H:%M:%S.000' 2>/dev/null)
+    if [ -n "$since_ts" ]; then
+        /system/bin/logcat -b events -T "$since_ts" -v tag -s "screen_toggled:I" </dev/null > "$FIFO_SW" 2>/dev/null &
+    else
+        /system/bin/logcat -b events -T 1 -v tag -s "screen_toggled:I" </dev/null > "$FIFO_SW" 2>/dev/null &
+    fi
+    SCREEN_PID=$!
+    printf '%s\n%s\n' "$WATCH_PID" "$SCREEN_PID" > "$CHILDFILE"
+
+    while IFS= read -r ev_line; do
         module_enabled || break
+        case "$ev_line" in
+            *"screen_toggled: 0"*)
+                wacom_enter_sleep
+                continue
+                ;;
+            *"screen_toggled: 1"*)
+                wacom_enter_wake
+                continue
+                ;;
+            0|1)
+                ;;
+            *)
+                continue
+                ;;
+        esac
 
         # Authoritative polarity check: /sys/class/sec/sec_epen/epen_insert
         # (1 = pen IN garage, 0 = pen OUT/detached).
@@ -260,14 +364,14 @@ while [ "$RUNNING" -eq 1 ] && module_enabled; do
         # (raw 1 = OUT, raw 0 = IN), so sysfs is ground truth.
         cur_state=$(read_pen_insert_sysfs)
         if [ -z "$cur_state" ]; then
-            case "$ev_val" in
+            case "$ev_line" in
                 1) cur_state="0" ;;
                 0) cur_state="1" ;;
                 *) continue ;;
             esac
         fi
 
-        log_msg "sw_event raw=$ev_val epen_insert=$cur_state prev=$LAST_STATE"
+        log_msg "sw_event raw=$ev_line epen_insert=$cur_state prev=$LAST_STATE"
 
         if [ "$cur_state" = "0" ] && [ "$LAST_STATE" != "0" ]; then
             LAST_STATE="0"
@@ -276,13 +380,20 @@ while [ "$RUNNING" -eq 1 ] && module_enabled; do
             LAST_STATE="1"
             handle_pen_insert
         fi
+
+        # Self-heal if logcat ever exited (e.g. logd restart)
+        if [ -n "$SCREEN_PID" ] && ! kill -0 "$SCREEN_PID" 2>/dev/null; then
+            log_msg "warn: screen_toggled watcher exited; respawning watchers"
+            break
+        fi
     done < "$FIFO_SW"
 
     stop_children
     if [ "$RUNNING" -eq 1 ] && module_enabled; then
-        log_msg "warn: spen-sw-watch stream ended; re-acquiring sec_e-pen in 3s"
+        log_msg "warn: watcher stream ended; re-acquiring sec_e-pen in 3s"
         sleep 3
         new_dev=$(find_spen_device)
         [ -n "$new_dev" ] && [ -c "$new_dev" ] && DEV="$new_dev"
+        wacom_sync_initial_state
     fi
 done

@@ -58,6 +58,20 @@ else
     echo "wake_screen_on_pen_detach: true (default)"
 fi
 
+EPEN_EN="/sys/class/sec/sec_epen/enabled"
+EPEN_WK="/sys/class/sec/sec_epen/input/device/power/wakeup"
+[ -r "$EPEN_EN" ] && echo "wacom_enabled: $(cat "$EPEN_EN" 2>/dev/null)"
+[ -r "$EPEN_WK" ] && echo "wacom_power_wakeup: $(cat "$EPEN_WK" 2>/dev/null)"
+for irqdir in /sys/kernel/irq/*; do
+    [ -r "$irqdir/actions" ] || continue
+    IFS= read -r act < "$irqdir/actions" 2>/dev/null || continue
+    if [ "$act" = "sec_epen_pdct" ]; then
+        echo "pdct_irq: irq=${irqdir##*/} wakeup=$(cat "$irqdir/wakeup" 2>/dev/null)"
+        break
+    fi
+done
+[ -r /sys/power/wake_lock ] && echo "kernel_wake_lock: $(cat /sys/power/wake_lock 2>/dev/null)"
+
 # Daemon status
 if [ -f "$PIDFILE" ]; then
     IFS= read -r pid < "$PIDFILE" 2>/dev/null

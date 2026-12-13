@@ -63,7 +63,17 @@ else
     log_msg "warn: package $PKG not installed yet; skipping appops/role"
 fi
 
-# 3. Ensure helper binaries are executable & launch daemons cleanly detached
+# 3. Configure Wacom W9020 (wez02.ko) low-power garage-only policy (no AOP screen scanning)
+EPEN_DIR="/sys/class/sec/sec_epen"
+if [ -d "$EPEN_DIR" ]; then
+    [ -w "$EPEN_DIR/screen_off_memo_enable" ] && echo 0 > "$EPEN_DIR/screen_off_memo_enable" 2>/dev/null
+    [ -w "$EPEN_DIR/aod_enable" ] && echo 0 > "$EPEN_DIR/aod_enable" 2>/dev/null
+    [ -w "$EPEN_DIR/aot_enable" ] && echo 0 > "$EPEN_DIR/aot_enable" 2>/dev/null
+    [ -w "$EPEN_DIR/epen_saving_mode" ] && echo 1 > "$EPEN_DIR/epen_saving_mode" 2>/dev/null
+    log_msg "configured sec_epen policy (aop=0, epen_saving_mode=1)"
+fi
+
+# 4. Ensure helper binaries are executable & launch daemons cleanly detached
 chmod 755 "$MODDIR/spen-sw-watch" "$MODDIR/qbt-wuhb-ctl" 2>/dev/null
 if [ -x "$BB" ]; then
     "$BB" setsid /system/bin/sh "$MODDIR/spen-watch.sh" </dev/null >/dev/null 2>&1 &
