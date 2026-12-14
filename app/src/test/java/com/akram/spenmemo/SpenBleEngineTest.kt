@@ -8,6 +8,7 @@ import com.akram.spenmemo.spen.SpenGestureEngine
 import com.akram.spenmemo.spen.SpenPacket
 import com.akram.spenmemo.spen.SpenPacketDecoder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -419,5 +420,334 @@ class SpenBleEngineTest {
         assertNull(SpenBleService.normalizeValidMac("00:00:00:00:00:00"))
         assertNull(SpenBleService.normalizeValidMac("invalid"))
         assertNull(SpenBleService.normalizeValidMac(null))
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. v2.1.0 Continuous Volume Hold Tests
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun gestureEngine_continuousVolumeHold_emitsImmediatelyAndRepeatsEvery220msUntilButtonUp() {
+        val scheduler = FakeGestureScheduler()
+        val emitted = ArrayList<SpenGesture>()
+        val engine = SpenGestureEngine(
+            scheduler = scheduler,
+            isContinuousHoldAction = { it == SpenGesture.SWIPE_UP || it == SpenGesture.SWIPE_DOWN }
+        ) { g, _ -> emitted.add(g) }
+
+        engine.onPacket(SpenPacket.ButtonDown)
+        scheduler.advanceBy(20L)
+        engine.onPacket(SpenPacket.Motion(dx = 4, dy = -60))
+        assertTrue("Must not emit before |netY| >= 110", emitted.isEmpty())
+
+        scheduler.advanceBy(20L)
+        engine.onPacket(SpenPacket.Motion(dx = 4, dy = -60))
+        // Immediately emits step 1 mid-hold once |netY|=120 >= 110, |netY| > |netX|*1.35, straightness >= 0.55
+        assertEquals(listOf(SpenGesture.SWIPE_UP), emitted)
+
+        // Repeat cadence: strictly every 220ms while held
+        scheduler.advanceBy(219L)
+        assertEquals(1, emitted.size)
+        scheduler.advanceBy(1L)
+        assertEquals(listOf(SpenGesture.SWIPE_UP, SpenGesture.SWIPE_UP), emitted)
+
+        scheduler.advanceBy(220L)
+        assertEquals(3, emitted.size)
+        // Also passes 550ms longPressMs without ever firing LONG_PRESS
+        scheduler.advanceBy(220L)
+        assertEquals(
+            listOf(
+                SpenGesture.SWIPE_UP,
+                SpenGesture.SWIPE_UP,
+                SpenGesture.SWIPE_UP,
+                SpenGesture.SWIPE_UP
+            ),
+            emitted
+        )
+
+        // ButtonUp cancels repeat timer immediately with ZERO trailing step or click
+        scheduler.advanceBy(100L)
+        engine.onPacket(SpenPacket.ButtonUp)
+        scheduler.advanceBy(1_000L)
+        assertEquals(4, emitted.size)
+        assertTrue(emitted.all { it == SpenGesture.SWIPE_UP })
+    }
+
+    @Test
+    fun gestureEngine_continuousVolumeHold_cancelsPriorPendingClickAndSupportsSwipeDown() {
+        val scheduler = FakeGestureScheduler()
+        val emitted = ArrayList<SpenGesture>()
+        val engine = SpenGestureEngine(
+            scheduler = scheduler,
+            isContinuousHoldAction = { it == SpenGesture.SWIPE_UP || it == SpenGesture.SWIPE_DOWN }
+        ) { g, _ -> emitted.add(g) }
+
+        // Prior short click arms 380ms pending click timer
+        engine.onPacket(SpenPacket.ButtonDown)
+        scheduler.advanceBy(30L)
+        engine.onPacket(SpenPacket.ButtonUp)
+
+        // 140ms later, flick DOWN (+dy) into continuous hold
+        scheduler.advanceBy(140L)
+        engine.onPacket(SpenPacket.ButtonDown)
+        scheduler.advanceBy(15L)
+        engine.onPacket(SpenPacket.Motion(dx = 10, dy = 125))
+        assertEquals(listOf(SpenGesture.SWIPE_DOWN), emitted)
+
+        scheduler.advanceBy(220L)
+        assertEquals(listOf(SpenGesture.SWIPE_DOWN, SpenGesture.SWIPE_DOWN), emitted)
+
+        engine.onPacket(SpenPacket.ButtonUp)
+        scheduler.advanceBy(1_000L)
+        assertEquals(listOf(SpenGesture.SWIPE_DOWN, SpenGesture.SWIPE_DOWN), emitted)
+    }
+
+    @Test
+    fun gestureEngine_continuousVolumeHold_reversesDirectionMidHoldWithoutReleasingButton() {
+        val scheduler = FakeGestureScheduler()
+        val emitted = ArrayList<SpenGesture>()
+        val engine = SpenGestureEngine(
+            scheduler = scheduler,
+            isContinuousHoldAction = { it == SpenGesture.SWIPE_UP || it == SpenGesture.SWIPE_DOWN }
+        ) { g, _ -> emitted.add(g) }
+
+        engine.onPacket(SpenPacket.ButtonDown)
+        engine.onPacket(SpenPacket.Motion(dx = 0, dy = -120))
+        assertEquals(listOf(SpenGesture.SWIPE_UP), emitted)
+
+        scheduler.advanceBy(220L)
+        assertEquals(listOf(SpenGesture.SWIPE_UP, SpenGesture.SWIPE_UP), emitted)
+
+        // Continued upward follow-through + small jitter must NOT trigger reversal
+        engine.onPacket(SpenPacket.Motion(dx = 0, dy = -50))
+        engine.onPacket(SpenPacket.Motion(dx = 4, dy = 15))
+        engine.onPacket(SpenPacket.Motion(dx = -4, dy = -10))
+        assertEquals(2, emitted.size)
+
+        // Strong downward flick (>= 120 opposite dy) immediately reverses to SWIPE_DOWN
+        scheduler.advanceBy(80L)
+        engine.onPacket(SpenPacket.Motion(dx = 8, dy = 60))
+        engine.onPacket(SpenPacket.Motion(dx = 6, dy = 65))
+        assertEquals(
+            listOf(SpenGesture.SWIPE_UP, SpenGesture.SWIPE_UP, SpenGesture.SWIPE_DOWN),
+            emitted
+        )
+
+        // Repeat cadence continues in reversed direction cleanly every 220ms
+        scheduler.advanceBy(219L)
+        assertEquals(3, emitted.size)
+        scheduler.advanceBy(1L)
+        assertEquals(
+            listOf(
+                SpenGesture.SWIPE_UP,
+                SpenGesture.SWIPE_UP,
+                SpenGesture.SWIPE_DOWN,
+                SpenGesture.SWIPE_DOWN
+            ),
+            emitted
+        )
+
+        // Reverse back UP mid-hold
+        engine.onPacket(SpenPacket.Motion(dx = -5, dy = -130))
+        assertEquals(
+            listOf(
+                SpenGesture.SWIPE_UP,
+                SpenGesture.SWIPE_UP,
+                SpenGesture.SWIPE_DOWN,
+                SpenGesture.SWIPE_DOWN,
+                SpenGesture.SWIPE_UP
+            ),
+            emitted
+        )
+
+        engine.onPacket(SpenPacket.ButtonUp)
+        scheduler.advanceBy(1_000L)
+        assertEquals(5, emitted.size)
+    }
+
+    @Test
+    fun gestureEngine_continuousVolumeHold_doesNotReverseIntoNonContinuousOppositeAction() {
+        val scheduler = FakeGestureScheduler()
+        val emitted = ArrayList<SpenGesture>()
+        val engine = SpenGestureEngine(
+            scheduler = scheduler,
+            // Only SWIPE_UP is mapped to volume; SWIPE_DOWN is mapped to e.g. SCREENSHOT
+            isContinuousHoldAction = { it == SpenGesture.SWIPE_UP }
+        ) { g, _ -> emitted.add(g) }
+
+        engine.onPacket(SpenPacket.ButtonDown)
+        engine.onPacket(SpenPacket.Motion(dx = 0, dy = -125))
+        assertEquals(listOf(SpenGesture.SWIPE_UP), emitted)
+
+        // Opposite flick must NOT emit SWIPE_DOWN continuously
+        engine.onPacket(SpenPacket.Motion(dx = 0, dy = 160))
+        assertEquals(listOf(SpenGesture.SWIPE_UP), emitted)
+
+        engine.onPacket(SpenPacket.ButtonUp)
+        scheduler.advanceBy(1_000L)
+        assertEquals(listOf(SpenGesture.SWIPE_UP), emitted)
+    }
+
+    @Test
+    fun gestureEngine_continuousVolumeHold_resetStopsRepeatLoopImmediately() {
+        val scheduler = FakeGestureScheduler()
+        val emitted = ArrayList<SpenGesture>()
+        val engine = SpenGestureEngine(
+            scheduler = scheduler,
+            isContinuousHoldAction = { it == SpenGesture.SWIPE_UP || it == SpenGesture.SWIPE_DOWN }
+        ) { g, _ -> emitted.add(g) }
+
+        engine.onPacket(SpenPacket.ButtonDown)
+        engine.onPacket(SpenPacket.Motion(dx = 0, dy = -130))
+        scheduler.advanceBy(220L)
+        assertEquals(2, emitted.size)
+
+        // Reset mid-hold (e.g. MemoActivity foreground or BLE disconnect) stops repeats immediately
+        engine.reset()
+        scheduler.advanceBy(2_000L)
+        assertEquals(2, emitted.size)
+    }
+
+    @Test
+    fun gestureEngine_nonVolumeSwipesStaySingleShotOnReleaseEvenWhenVolumeHoldEnabled() {
+        val scheduler = FakeGestureScheduler()
+        val emitted = ArrayList<SpenGesture>()
+        val mappings = mapOf(
+            SpenGesture.SWIPE_UP to SpenAction.HOME,
+            SpenGesture.SWIPE_DOWN to SpenAction.VOLUME_DOWN,
+            SpenGesture.SWIPE_LEFT to SpenAction.MEDIA_PREVIOUS,
+            SpenGesture.SWIPE_RIGHT to SpenAction.MEDIA_NEXT
+        )
+        val engine = SpenGestureEngine(
+            scheduler = scheduler,
+            isContinuousHoldAction = { g ->
+                (g == SpenGesture.SWIPE_UP || g == SpenGesture.SWIPE_DOWN) &&
+                    (mappings[g]?.isContinuousVolumeAction == true)
+            }
+        ) { g, _ -> emitted.add(g) }
+
+        // SWIPE_RIGHT held 800ms across 18 samples -> ZERO mid-hold, strictly 1x on release
+        engine.onPacket(SpenPacket.ButtonDown)
+        repeat(18) {
+            scheduler.advanceBy(45L)
+            engine.onPacket(SpenPacket.Motion(dx = 80, dy = 0))
+        }
+        assertTrue("Non-volume SWIPE_RIGHT must not fire before release", emitted.isEmpty())
+        engine.onPacket(SpenPacket.ButtonUp)
+        assertEquals(listOf(SpenGesture.SWIPE_RIGHT), emitted)
+
+        // SWIPE_LEFT held 800ms -> strictly 1x on release
+        engine.onPacket(SpenPacket.ButtonDown)
+        repeat(18) {
+            scheduler.advanceBy(45L)
+            engine.onPacket(SpenPacket.Motion(dx = -80, dy = 0))
+        }
+        assertEquals(1, emitted.size)
+        engine.onPacket(SpenPacket.ButtonUp)
+        assertEquals(listOf(SpenGesture.SWIPE_RIGHT, SpenGesture.SWIPE_LEFT), emitted)
+
+        // SWIPE_UP remapped to HOME (non-volume) -> ZERO mid-hold, strictly 1x on release
+        engine.onPacket(SpenPacket.ButtonDown)
+        repeat(10) {
+            scheduler.advanceBy(50L)
+            engine.onPacket(SpenPacket.Motion(dx = 0, dy = -40))
+        }
+        assertEquals(2, emitted.size)
+        engine.onPacket(SpenPacket.ButtonUp)
+        scheduler.advanceBy(600L)
+        assertEquals(
+            listOf(SpenGesture.SWIPE_RIGHT, SpenGesture.SWIPE_LEFT, SpenGesture.SWIPE_UP),
+            emitted
+        )
+    }
+
+    @Test
+    fun gestureEngine_continuousVolumeHold_ignoredWhenAirGesturesDisabled() {
+        val scheduler = FakeGestureScheduler()
+        val emitted = ArrayList<SpenGesture>()
+        val engine = SpenGestureEngine(
+            scheduler = scheduler,
+            airGesturesEnabled = false,
+            isContinuousHoldAction = { true }
+        ) { g, _ -> emitted.add(g) }
+
+        engine.onPacket(SpenPacket.ButtonDown)
+        engine.onPacket(SpenPacket.Motion(dx = 0, dy = -150))
+        scheduler.advanceBy(800L)
+        engine.onPacket(SpenPacket.ButtonUp)
+        scheduler.advanceBy(500L)
+        assertTrue("Continuous hold must not fire when airGesturesEnabled=false", emitted.isEmpty())
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. v2.1.0 Timeout Presets & Detach Prefs Migration Tests
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun bleScreenOffTimeoutPresetsAndAlwaysOnMatchV21Contract() {
+        assertEquals(25, MemoPrefs.DEFAULT_BLE_SCREEN_OFF_TIMEOUT_MIN)
+        assertEquals(0, MemoPrefs.BLE_TIMEOUT_ALWAYS_ON)
+        assertEquals(listOf(5, 15, 25, 60, 0), MemoPrefs.BLE_TIMEOUT_PRESETS.toList())
+
+        assertEquals(5 * 60_000L, SpenBleService.computeScreenOffTimeoutMs(5))
+        assertEquals(15 * 60_000L, SpenBleService.computeScreenOffTimeoutMs(15))
+        assertEquals(25 * 60_000L, SpenBleService.computeScreenOffTimeoutMs(25))
+        assertEquals(60 * 60_000L, SpenBleService.computeScreenOffTimeoutMs(60))
+        assertNull("Always On (0) must return null timeout", SpenBleService.computeScreenOffTimeoutMs(0))
+
+        // Invalid negative values fall back to default 25 min
+        assertEquals(25, MemoPrefs.normalizeBleScreenOffTimeoutMin(-10))
+        assertEquals(25 * 60_000L, SpenBleService.computeScreenOffTimeoutMs(-1))
+
+        assertEquals("Always On", MemoPrefs.formatBleTimeoutShort(0))
+        assertEquals("25 min (Default)", MemoPrefs.formatBleTimeoutShort(25))
+        assertEquals("60 min", MemoPrefs.formatBleTimeoutShort(60))
+        assertEquals("Always On (Never disconnect while out)", MemoPrefs.formatBleTimeoutPickerLabel(0))
+    }
+
+    @Test
+    fun detachModeMigrationLegacySyncAndVolumeActionFlagMatchV21Contract() {
+        // Fresh install defaults
+        assertTrue(MemoPrefs.resolveOpenMemoOnDetachScreenOn(explicitValue = null, legacyOpenMemo = null))
+        assertEquals(
+            ScreenOffDetachMode.INSTANT,
+            MemoPrefs.resolveScreenOffDetachMode(explicitRaw = null, legacyWakeScreen = null, legacyOpenMemo = null)
+        )
+
+        // Seamless migration from v2.0.0 legacy keys
+        assertFalse(MemoPrefs.resolveOpenMemoOnDetachScreenOn(explicitValue = null, legacyOpenMemo = false))
+        assertEquals(
+            ScreenOffDetachMode.OFF,
+            MemoPrefs.resolveScreenOffDetachMode(explicitRaw = null, legacyWakeScreen = false, legacyOpenMemo = true)
+        )
+        assertEquals(
+            ScreenOffDetachMode.OFF,
+            MemoPrefs.resolveScreenOffDetachMode(explicitRaw = null, legacyWakeScreen = true, legacyOpenMemo = false)
+        )
+
+        // Explicit v2.1.0 values take precedence over legacy keys
+        assertTrue(MemoPrefs.resolveOpenMemoOnDetachScreenOn(explicitValue = true, legacyOpenMemo = false))
+        assertEquals(
+            ScreenOffDetachMode.TAP_SCREEN,
+            MemoPrefs.resolveScreenOffDetachMode(
+                explicitRaw = "tap_screen",
+                legacyWakeScreen = false,
+                legacyOpenMemo = false
+            )
+        )
+        assertEquals(ScreenOffDetachMode.OFF, ScreenOffDetachMode.fromPref("off"))
+        assertEquals(ScreenOffDetachMode.INSTANT, ScreenOffDetachMode.fromPref("unknown_value"))
+
+        // Legacy compat flags sync
+        assertEquals(true to true, MemoPrefs.computeLegacyDetachFlags(true, ScreenOffDetachMode.INSTANT))
+        assertEquals(true to true, MemoPrefs.computeLegacyDetachFlags(false, ScreenOffDetachMode.TAP_SCREEN))
+        assertEquals(false to false, MemoPrefs.computeLegacyDetachFlags(false, ScreenOffDetachMode.OFF))
+        assertEquals(false to true, MemoPrefs.computeLegacyDetachFlags(true, ScreenOffDetachMode.OFF))
+
+        // Only VOLUME_UP and VOLUME_DOWN qualify for continuous volume hold
+        for (action in SpenAction.entries) {
+            val expected = action == SpenAction.VOLUME_UP || action == SpenAction.VOLUME_DOWN
+            assertEquals("isContinuousVolumeAction mismatch for $action", expected, action.isContinuousVolumeAction)
+        }
     }
 }

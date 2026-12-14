@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# status.sh — Read-only status diagnostic for spen_obsidian_memo v2.0.0
+# status.sh — Read-only status diagnostic for spen_obsidian_memo v2.1.0
 if [ -z "${KSH_VERSION:-}" ] && [ -x /system/bin/sh ]; then
     exec /system/bin/sh "$0" "$@"
 fi
@@ -58,7 +58,42 @@ fi
 [ -r "$SYSFS_CHG" ] && echo "epen_ble_charging_mode: $(cat "$SYSFS_CHG" 2>/dev/null)"
 
 PREFS_XML="/data/data/com.akram.spenmemo/shared_prefs/spen_memo_prefs.xml"
-for pref_key in wake_screen_on_pen_detach open_memo_on_pen_detach spen_remote_enabled spen_air_gestures_enabled; do
+if [ -r "$PREFS_XML" ] && /system/bin/grep -q 'name="open_memo_on_detach_screen_on" value="false"' "$PREFS_XML" 2>/dev/null; then
+    echo "open_memo_on_detach_screen_on: false"
+elif [ -r "$PREFS_XML" ] && /system/bin/grep -q 'name="open_memo_on_detach_screen_on" value="true"' "$PREFS_XML" 2>/dev/null; then
+    echo "open_memo_on_detach_screen_on: true"
+elif [ -r "$PREFS_XML" ] && /system/bin/grep -q 'name="open_memo_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null; then
+    echo "open_memo_on_detach_screen_on: false (legacy fallback)"
+else
+    echo "open_memo_on_detach_screen_on: true (default)"
+fi
+
+if [ -r "$PREFS_XML" ] && /system/bin/grep -q '<string name="screen_off_detach_mode">tap_screen</string>' "$PREFS_XML" 2>/dev/null; then
+    echo "screen_off_detach_mode: tap_screen"
+elif [ -r "$PREFS_XML" ] && /system/bin/grep -q '<string name="screen_off_detach_mode">off</string>' "$PREFS_XML" 2>/dev/null; then
+    echo "screen_off_detach_mode: off"
+elif [ -r "$PREFS_XML" ] && /system/bin/grep -q '<string name="screen_off_detach_mode">instant</string>' "$PREFS_XML" 2>/dev/null; then
+    echo "screen_off_detach_mode: instant"
+elif [ -r "$PREFS_XML" ] && (/system/bin/grep -q 'name="wake_screen_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null || /system/bin/grep -q 'name="open_memo_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null); then
+    echo "screen_off_detach_mode: off (legacy fallback)"
+else
+    echo "screen_off_detach_mode: instant (default)"
+fi
+
+if [ -r "$PREFS_XML" ]; then
+    ble_to_line=$(/system/bin/grep -m1 'name="ble_screen_off_timeout_min"' "$PREFS_XML" 2>/dev/null)
+    if [ -n "$ble_to_line" ]; then
+        ble_to="${ble_to_line#*value=\"}"
+        ble_to="${ble_to%%\"*}"
+        echo "ble_screen_off_timeout_min: ${ble_to:-25}"
+    else
+        echo "ble_screen_off_timeout_min: 25 (default)"
+    fi
+else
+    echo "ble_screen_off_timeout_min: 25 (default)"
+fi
+
+for pref_key in spen_remote_enabled spen_air_gestures_enabled; do
     if [ -r "$PREFS_XML" ] && /system/bin/grep -q "name=\"$pref_key\" value=\"false\"" "$PREFS_XML" 2>/dev/null; then
         echo "$pref_key: false"
     else
@@ -73,10 +108,14 @@ EPEN_WK="/sys/class/sec/sec_epen/input/device/power/wakeup"
 for irqdir in /sys/kernel/irq/*; do
     [ -r "$irqdir/actions" ] || continue
     IFS= read -r act < "$irqdir/actions" 2>/dev/null || continue
-    if [ "$act" = "sec_epen_pdct" ]; then
-        echo "pdct_irq: irq=${irqdir##*/} wakeup=$(cat "$irqdir/wakeup" 2>/dev/null)"
-        break
-    fi
+    case "$act" in
+        sec_epen_irq)
+            echo "epen_irq: irq=${irqdir##*/} wakeup=$(cat "$irqdir/wakeup" 2>/dev/null)"
+            ;;
+        sec_epen_pdct)
+            echo "pdct_irq: irq=${irqdir##*/} wakeup=$(cat "$irqdir/wakeup" 2>/dev/null)"
+            ;;
+    esac
 done
 [ -r /sys/power/wake_lock ] && echo "kernel_wake_lock: $(cat /sys/power/wake_lock 2>/dev/null)"
 

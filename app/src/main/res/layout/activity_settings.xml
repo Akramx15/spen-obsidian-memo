@@ -291,10 +291,10 @@
                 android:background="#22FFFFFF" />
 
             <Switch
-                android:id="@+id/swWakeScreenOnDetach"
+                android:id="@+id/swOpenMemoOnDetachScreenOn"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/wake_screen_detach_label"
+                android:text="@string/open_memo_screen_on_label"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp" />
 
@@ -302,7 +302,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="@string/wake_screen_detach_desc"
+                android:text="@string/open_memo_screen_on_desc"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -312,19 +312,53 @@
                 android:layout_marginVertical="12dp"
                 android:background="#22FFFFFF" />
 
-            <Switch
-                android:id="@+id/swOpenMemoOnDetach"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/open_memo_detach_label"
-                android:textColor="@color/text_primary"
-                android:textSize="15sp" />
-
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="@string/open_memo_detach_desc"
+                android:text="@string/screen_off_detach_label"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp" />
+
+            <RadioGroup
+                android:id="@+id/rgScreenOffDetachMode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp">
+
+                <RadioButton
+                    android:id="@+id/rbScreenOffInstant"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:buttonTint="@color/accent_cyan"
+                    android:text="@string/screen_off_mode_instant"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp" />
+
+                <RadioButton
+                    android:id="@+id/rbScreenOffTapScreen"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:buttonTint="@color/accent_cyan"
+                    android:text="@string/screen_off_mode_tap_screen"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp" />
+
+                <RadioButton
+                    android:id="@+id/rbScreenOffNone"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:buttonTint="@color/accent_cyan"
+                    android:text="@string/screen_off_mode_off"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp" />
+            </RadioGroup>
+
+            <TextView
+                android:id="@+id/tvScreenOffDetachDesc"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/screen_off_mode_instant_desc"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -426,6 +460,46 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="@string/spen_air_gestures_desc"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginVertical="12dp"
+                android:background="#22FFFFFF" />
+
+            <LinearLayout
+                android:id="@+id/rowBleScreenOffTimeout"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_input"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="10dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/ble_timeout_label"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/tvBleScreenOffTimeoutValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/ble_timeout_desc"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 

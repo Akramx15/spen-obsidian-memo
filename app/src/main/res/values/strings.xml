@@ -16,15 +16,22 @@
     <string name="finger_drawing_desc">OFF = Stylus-only for 100% palm rejection</string>
     <string name="auto_save_label">Auto-Save on S Pen Insert</string>
     <string name="auto_save_desc">Saves dirty memo &amp; closes when S Pen is docked</string>
-    <string name="wake_screen_detach_label">Wake screen on S Pen detach</string>
-    <string name="wake_screen_detach_desc">Automatically turn on the display and open ink canvas when pulling out the S Pen while the screen is off</string>
-    <string name="open_memo_detach_label">Open Quick Memo on S Pen detach</string>
-    <string name="open_memo_detach_desc">Turn OFF to pull out the S Pen purely as a media/air remote without opening Memo</string>
+    <string name="open_memo_screen_on_label">Open Quick Memo when screen is ON</string>
+    <string name="open_memo_screen_on_desc">Turn OFF so pulling the S Pen while awake connects the remote without interrupting your current app</string>
+    <string name="screen_off_detach_label">When screen is OFF &amp; S Pen detached</string>
+    <string name="screen_off_mode_instant">Open immediately on detach</string>
+    <string name="screen_off_mode_tap_screen">Hold pen button &amp; tap screen (Samsung style)</string>
+    <string name="screen_off_mode_off">Keep screen off (BLE remote only)</string>
+    <string name="screen_off_mode_instant_desc">Wakes screen and opens ink canvas immediately when S Pen is detached.</string>
+    <string name="screen_off_mode_tap_screen_desc">Keeps screen off on detach; hold S Pen button and tap the black screen once to open ink canvas.</string>
+    <string name="screen_off_mode_off_desc">Never wakes screen on detach; connects S Pen quietly as a BLE remote only.</string>
     <string name="spen_remote_section">S Pen Remote &amp; Air Actions</string>
     <string name="spen_remote_enable_label">Enable S Pen Remote Control</string>
     <string name="spen_remote_enable_desc">Zero-drain BLE link active only while undocked (0% battery drain when docked)</string>
     <string name="spen_air_gestures_label">Enable Air Actions (Swipes / Circles)</string>
-    <string name="spen_air_gestures_desc">Hold S Pen button and move in air; turn OFF for button-clicks only</string>
+    <string name="spen_air_gestures_desc">Hold S Pen button and move in air (flick Up/Down &amp; keep holding for continuous volume); turn OFF for button-clicks only</string>
+    <string name="ble_timeout_label">Screen-Off BLE Timeout</string>
+    <string name="ble_timeout_desc">Time before disconnecting BLE when screen stays off while pen is out (always disconnects immediately when docked)</string>
     <string name="grant_bluetooth_permission">Grant Bluetooth Permission</string>
     <string name="spen_button_actions_header">Button Actions</string>
     <string name="spen_air_actions_header">Air Gestures</string>

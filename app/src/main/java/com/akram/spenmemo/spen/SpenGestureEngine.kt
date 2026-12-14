@@ -40,16 +40,25 @@ data class GestureConfig(
     val minSwipeNet: Float = 120f,
     val minSwipeStraightness: Float = 0.55f,
     val minCircleTurnRad: Double = Math.toRadians(270.0),
-    val maxCircleNetRatio: Float = 0.50f
+    val maxCircleNetRatio: Float = 0.50f,
+    val continuousHoldMinNetY: Float = 110f,
+    val continuousHoldVerticalDominance: Float = 1.35f,
+    val continuousHoldRepeatMs: Long = 220L,
+    val continuousHoldReverseDeltaY: Float = 120f
 )
 
 /**
- * Single-shot S Pen button & air gesture state machine (permanent D015 fix).
+ * S Pen button & air gesture state machine (permanent D015 single-shot fix + v2.1 continuous volume hold).
  *
  * Guarantees:
- * - Accumulates the full `(dx, dy)` path from `ButtonDown` (`0x03`) to `ButtonUp` (`0x00`) ->
+ * - Non-continuous gestures accumulate the full `(dx, dy)` path from `ButtonDown` (`0x03`) to `ButtonUp` (`0x00`) ->
  *   emits **at most 1 gesture per press-release**.
- * - Cancels any pending click timer immediately when motion or long-press occurs.
+ * - Continuous volume hold (when [isContinuousHoldAction] is `true` for `SWIPE_UP` / `SWIPE_DOWN` and
+ *   [airGesturesEnabled] is `true`): once a vertical flick crosses `|netY| >= 110f`, `|netY| > |netX| * 1.35f`,
+ *   and straightness `>= 0.55f`, emits the first step immediately mid-hold and repeats every `220ms` until
+ *   `ButtonUp` or `reset()` (with smooth `UP <-> DOWN` reversal on a strong opposite flick `>= 120f`).
+ *   Releasing the button stops immediately with **zero extra trailing step or click**.
+ * - Cancels any pending click timer immediately when motion, continuous hold, or long-press occurs.
  * - Multi-click: `SINGLE_CLICK` after `380ms`, `DOUBLE_CLICK` after 2nd up + `380ms`,
  *   `TRIPLE_CLICK` emitted **immediately** on 3rd up, `LONG_PRESS` at `>= 550ms` stationary hold.
  * - Air gestures (when [airGesturesEnabled] is `true`):
@@ -61,6 +70,7 @@ class SpenGestureEngine(
     private val scheduler: GestureScheduler,
     @Volatile var airGesturesEnabled: Boolean = true,
     private val config: GestureConfig = GestureConfig(),
+    private val isContinuousHoldAction: (SpenGesture) -> Boolean = { false },
     private val onGesture: (SpenGesture, String) -> Unit
 ) {
     private data class PathPoint(val x: Float, val y: Float)
@@ -76,6 +86,12 @@ class SpenGestureEngine(
     private var pendingClickCount = 0
     private var pendingClickTask: GestureScheduler.Cancellable? = null
     private var longPressTask: GestureScheduler.Cancellable? = null
+
+    private var continuousHoldGesture: SpenGesture? = null
+    private var continuousHoldTask: GestureScheduler.Cancellable? = null
+    private var continuousHoldStepCount = 0
+    private var continuousHoldReverseAccumX = 0f
+    private var continuousHoldReverseAccumY = 0f
 
     fun onPackets(packets: List<SpenPacket>) {
         for (packet in packets) {
@@ -98,6 +114,7 @@ class SpenGestureEngine(
     fun reset() {
         cancelClickTimer()
         cancelLongPressTimer()
+        cancelContinuousHold()
         pendingClickCount = 0
         pressed = false
         gestureEmittedForPress = false
@@ -112,6 +129,7 @@ class SpenGestureEngine(
         // mid-swipe or mid-long-press; keep pendingClickCount until we know what this press is.
         cancelClickTimer()
         cancelLongPressTimer()
+        cancelContinuousHold()
 
         pressed = true
         pressedAtMs = scheduler.nowMs()
@@ -124,7 +142,7 @@ class SpenGestureEngine(
 
         longPressTask = scheduler.schedule(config.longPressMs) {
             longPressTask = null
-            if (!pressed || gestureEmittedForPress) return@schedule
+            if (!pressed || gestureEmittedForPress || continuousHoldGesture != null) return@schedule
             if (pathLength < config.minMotionPathLength) {
                 gestureEmittedForPress = true
                 clearPendingClicks()
@@ -138,7 +156,20 @@ class SpenGestureEngine(
     }
 
     private fun handleMotion(dx: Int, dy: Int) {
-        if (!pressed || gestureEmittedForPress) return
+        if (!pressed) return
+
+        // While already in continuous volume hold, track opposite vertical flick for smooth UP <-> DOWN reversal.
+        val activeHold = continuousHoldGesture
+        if (activeHold != null) {
+            if (!airGesturesEnabled) {
+                cancelContinuousHold()
+                return
+            }
+            handleContinuousHoldMotion(activeHold, dx, dy)
+            return
+        }
+
+        if (gestureEmittedForPress) return
         val step = hypot(dx.toDouble(), dy.toDouble()).toFloat()
         totalX += dx.toFloat()
         totalY += dy.toFloat()
@@ -150,15 +181,112 @@ class SpenGestureEngine(
             cancelLongPressTimer()
             clearPendingClicks()
         }
+
+        // Check mid-hold entry into continuous volume hold for vertical flicks (SWIPE_UP / SWIPE_DOWN).
+        if (airGesturesEnabled) {
+            val absY = abs(totalY)
+            val absX = abs(totalX)
+            val net = hypot(totalX.toDouble(), totalY.toDouble()).toFloat()
+            val straightness = if (pathLength > 0f) net / pathLength else 0f
+            if (absY >= config.continuousHoldMinNetY &&
+                absY > absX * config.continuousHoldVerticalDominance &&
+                straightness >= config.minSwipeStraightness
+            ) {
+                // S Pen BLE coordinate convention: -dy is UP, +dy is DOWN.
+                val candidate = if (totalY < 0f) SpenGesture.SWIPE_UP else SpenGesture.SWIPE_DOWN
+                if (isContinuousHoldAction(candidate)) {
+                    enterContinuousHold(candidate, net, straightness)
+                }
+            }
+        }
+    }
+
+    private fun enterContinuousHold(gesture: SpenGesture, net: Float, straightness: Float) {
+        cancelLongPressTimer()
+        clearPendingClicks()
+        cancelContinuousHoldTimer()
+
+        continuousHoldGesture = gesture
+        continuousHoldStepCount = 1
+        continuousHoldReverseAccumX = 0f
+        continuousHoldReverseAccumY = 0f
+        gestureEmittedForPress = true
+
+        val details = "continuous_hold=start step=1 dx=${totalX.toInt()} dy=${totalY.toInt()} " +
+            "net=${net.toInt()} path=${pathLength.toInt()} straight=${"%.2f".format(straightness)}"
+        onGesture(gesture, details)
+
+        // Guard in case onGesture() invoked reset() (e.g. foreground guard or disconnect).
+        if (pressed && continuousHoldGesture == gesture) {
+            scheduleNextContinuousHoldTick()
+        }
+    }
+
+    private fun handleContinuousHoldMotion(active: SpenGesture, dx: Int, dy: Int) {
+        // S Pen BLE convention: SWIPE_UP is -dy (opposite is +dy); SWIPE_DOWN is +dy (opposite is -dy).
+        val oppositeDeltaY = if (active == SpenGesture.SWIPE_UP) dy.toFloat() else -dy.toFloat()
+        if (oppositeDeltaY > 0f) {
+            continuousHoldReverseAccumY += oppositeDeltaY
+            continuousHoldReverseAccumX += dx.toFloat()
+        } else if (oppositeDeltaY < 0f) {
+            continuousHoldReverseAccumY = (continuousHoldReverseAccumY + oppositeDeltaY).coerceAtLeast(0f)
+            if (continuousHoldReverseAccumY == 0f) {
+                continuousHoldReverseAccumX = 0f
+            }
+        }
+
+        if (continuousHoldReverseAccumY >= config.continuousHoldReverseDeltaY &&
+            continuousHoldReverseAccumY > abs(continuousHoldReverseAccumX)
+        ) {
+            val reversed = if (active == SpenGesture.SWIPE_UP) {
+                SpenGesture.SWIPE_DOWN
+            } else {
+                SpenGesture.SWIPE_UP
+            }
+            continuousHoldReverseAccumX = 0f
+            continuousHoldReverseAccumY = 0f
+
+            if (isContinuousHoldAction(reversed)) {
+                continuousHoldGesture = reversed
+                continuousHoldStepCount += 1
+                cancelContinuousHoldTimer()
+                onGesture(reversed, "continuous_hold=reverse step=$continuousHoldStepCount")
+                if (pressed && continuousHoldGesture == reversed) {
+                    scheduleNextContinuousHoldTick()
+                }
+            }
+        }
+    }
+
+    private fun scheduleNextContinuousHoldTick() {
+        cancelContinuousHoldTimer()
+        continuousHoldTask = scheduler.schedule(config.continuousHoldRepeatMs) {
+            continuousHoldTask = null
+            val active = continuousHoldGesture ?: return@schedule
+            if (!pressed) {
+                cancelContinuousHold()
+                return@schedule
+            }
+            if (!airGesturesEnabled || !isContinuousHoldAction(active)) {
+                cancelContinuousHold()
+                return@schedule
+            }
+            continuousHoldStepCount += 1
+            onGesture(active, "continuous_hold=repeat step=$continuousHoldStepCount")
+            if (pressed && continuousHoldGesture != null) {
+                scheduleNextContinuousHoldTick()
+            }
+        }
     }
 
     private fun handleButtonUp() {
         if (!pressed) return
         pressed = false
         cancelLongPressTimer()
+        cancelContinuousHold()
 
         if (gestureEmittedForPress) {
-            // Long press already emitted during hold -> strictly at most 1 gesture per press-release.
+            // Long press or continuous volume hold already emitted -> zero trailing click or release swipe!
             return
         }
 
@@ -296,6 +424,19 @@ class SpenGestureEngine(
     private fun cancelLongPressTimer() {
         longPressTask?.cancel()
         longPressTask = null
+    }
+
+    private fun cancelContinuousHoldTimer() {
+        continuousHoldTask?.cancel()
+        continuousHoldTask = null
+    }
+
+    private fun cancelContinuousHold() {
+        cancelContinuousHoldTimer()
+        continuousHoldGesture = null
+        continuousHoldStepCount = 0
+        continuousHoldReverseAccumX = 0f
+        continuousHoldReverseAccumY = 0f
     }
 
     private companion object {

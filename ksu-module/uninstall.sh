@@ -58,11 +58,14 @@ if /system/bin/pm path "$STOCK_SPEN_PKG" >/dev/null 2>&1; then
     /system/bin/pm enable --user 0 "$STOCK_SPEN_PKG/.SPenActionsService" >/dev/null 2>&1
 fi
 
-# Restore Wacom W9020 to awake default state on uninstall
+# Restore Wacom W9020 to awake default state & disable AOP on uninstall
 EPEN_DIR="/sys/class/sec/sec_epen"
 if [ -r "$EPEN_DIR/enabled" ] && [ "$(cat "$EPEN_DIR/enabled" 2>/dev/null)" = "0" ]; then
     echo "2,1" > "$EPEN_DIR/enabled" 2>/dev/null
 fi
+[ -w "$EPEN_DIR/screen_off_memo_enable" ] && echo 0 > "$EPEN_DIR/screen_off_memo_enable" 2>/dev/null
+[ -w "$EPEN_DIR/aod_enable" ] && echo 0 > "$EPEN_DIR/aod_enable" 2>/dev/null
+[ -w "$EPEN_DIR/aot_enable" ] && echo 0 > "$EPEN_DIR/aot_enable" 2>/dev/null
 [ -w "$EPEN_DIR/input/device/power/wakeup" ] && echo enabled > "$EPEN_DIR/input/device/power/wakeup" 2>/dev/null
 [ -w "$EPEN_DIR/epen_saving_mode" ] && echo 0 > "$EPEN_DIR/epen_saving_mode" 2>/dev/null
 

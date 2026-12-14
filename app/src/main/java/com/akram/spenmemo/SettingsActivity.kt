@@ -44,8 +44,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var rgExportFormat: RadioGroup
     private lateinit var swFingerDrawing: Switch
     private lateinit var swAutoSaveInsert: Switch
-    private lateinit var swWakeScreenOnDetach: Switch
-    private lateinit var swOpenMemoOnDetach: Switch
+    private lateinit var swOpenMemoOnDetachScreenOn: Switch
+    private lateinit var rgScreenOffDetachMode: RadioGroup
+    private lateinit var tvScreenOffDetachDesc: TextView
 
     // S Pen Remote & Air Actions controls
     private lateinit var tvSpenBlePill: TextView
@@ -53,6 +54,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var btnGrantBluetooth: Button
     private lateinit var swSpenRemoteEnabled: Switch
     private lateinit var swSpenAirGestures: Switch
+    private lateinit var rowBleScreenOffTimeout: View
+    private lateinit var tvBleScreenOffTimeoutValue: TextView
     private lateinit var containerButtonMappings: LinearLayout
     private lateinit var containerAirMappings: LinearLayout
     private lateinit var btnResetSpenMappings: Button
@@ -119,14 +122,17 @@ class SettingsActivity : AppCompatActivity() {
         rgExportFormat = findViewById(R.id.rgExportFormat)
         swFingerDrawing = findViewById(R.id.swFingerDrawing)
         swAutoSaveInsert = findViewById(R.id.swAutoSaveInsert)
-        swWakeScreenOnDetach = findViewById(R.id.swWakeScreenOnDetach)
-        swOpenMemoOnDetach = findViewById(R.id.swOpenMemoOnDetach)
+        swOpenMemoOnDetachScreenOn = findViewById(R.id.swOpenMemoOnDetachScreenOn)
+        rgScreenOffDetachMode = findViewById(R.id.rgScreenOffDetachMode)
+        tvScreenOffDetachDesc = findViewById(R.id.tvScreenOffDetachDesc)
 
         tvSpenBlePill = findViewById(R.id.tvSpenBlePill)
         tvBluetoothPermStatus = findViewById(R.id.tvBluetoothPermStatus)
         btnGrantBluetooth = findViewById(R.id.btnGrantBluetooth)
         swSpenRemoteEnabled = findViewById(R.id.swSpenRemoteEnabled)
         swSpenAirGestures = findViewById(R.id.swSpenAirGestures)
+        rowBleScreenOffTimeout = findViewById(R.id.rowBleScreenOffTimeout)
+        tvBleScreenOffTimeoutValue = findViewById(R.id.tvBleScreenOffTimeoutValue)
         containerButtonMappings = findViewById(R.id.containerButtonMappings)
         containerAirMappings = findViewById(R.id.containerAirMappings)
         btnResetSpenMappings = findViewById(R.id.btnResetSpenMappings)
@@ -158,14 +164,26 @@ class SettingsActivity : AppCompatActivity() {
             prefs.autoSaveOnPenInsert = isChecked
         }
 
-        swWakeScreenOnDetach.isChecked = prefs.wakeScreenOnPenDetach
-        swWakeScreenOnDetach.setOnCheckedChangeListener { _, isChecked ->
-            prefs.wakeScreenOnPenDetach = isChecked
+        swOpenMemoOnDetachScreenOn.isChecked = prefs.openMemoOnDetachScreenOn
+        swOpenMemoOnDetachScreenOn.setOnCheckedChangeListener { _, isChecked ->
+            prefs.openMemoOnDetachScreenOn = isChecked
         }
 
-        swOpenMemoOnDetach.isChecked = prefs.openMemoOnPenDetach
-        swOpenMemoOnDetach.setOnCheckedChangeListener { _, isChecked ->
-            prefs.openMemoOnPenDetach = isChecked
+        val initialScreenOffMode = prefs.screenOffDetachMode
+        when (initialScreenOffMode) {
+            ScreenOffDetachMode.INSTANT -> rgScreenOffDetachMode.check(R.id.rbScreenOffInstant)
+            ScreenOffDetachMode.TAP_SCREEN -> rgScreenOffDetachMode.check(R.id.rbScreenOffTapScreen)
+            ScreenOffDetachMode.OFF -> rgScreenOffDetachMode.check(R.id.rbScreenOffNone)
+        }
+        updateScreenOffModeDescription(initialScreenOffMode)
+        rgScreenOffDetachMode.setOnCheckedChangeListener { _, checkedId ->
+            val mode = when (checkedId) {
+                R.id.rbScreenOffTapScreen -> ScreenOffDetachMode.TAP_SCREEN
+                R.id.rbScreenOffNone -> ScreenOffDetachMode.OFF
+                else -> ScreenOffDetachMode.INSTANT
+            }
+            prefs.screenOffDetachMode = mode
+            updateScreenOffModeDescription(mode)
         }
 
         swSpenRemoteEnabled.isChecked = prefs.spenRemoteEnabled
@@ -182,6 +200,11 @@ class SettingsActivity : AppCompatActivity() {
             notifyBleConfigChanged()
             refreshSpenMappingState()
         }
+
+        rowBleScreenOffTimeout.setOnClickListener {
+            showBleTimeoutPickerDialog()
+        }
+        refreshBleTimeoutLabel()
 
         btnGrantBluetooth.setOnClickListener {
             if (shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)) {
@@ -250,6 +273,7 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        refreshBleTimeoutLabel()
         refreshMappingLabels()
         refreshSpenMappingState()
         renderBlePill(SpenBleStateStore.current)
@@ -350,10 +374,44 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateScreenOffModeDescription(mode: ScreenOffDetachMode) {
+        val descRes = when (mode) {
+            ScreenOffDetachMode.INSTANT -> R.string.screen_off_mode_instant_desc
+            ScreenOffDetachMode.TAP_SCREEN -> R.string.screen_off_mode_tap_screen_desc
+            ScreenOffDetachMode.OFF -> R.string.screen_off_mode_off_desc
+        }
+        tvScreenOffDetachDesc.setText(descRes)
+    }
+
+    private fun showBleTimeoutPickerDialog() {
+        val presets = MemoPrefs.BLE_TIMEOUT_PRESETS
+        val labels = presets.map { MemoPrefs.formatBleTimeoutPickerLabel(it) }.toTypedArray()
+        val current = prefs.bleScreenOffTimeoutMin
+        val checkedIndex = presets.indexOf(current).let { if (it >= 0) it else presets.indexOf(MemoPrefs.DEFAULT_BLE_SCREEN_OFF_TIMEOUT_MIN) }
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.ble_timeout_label)
+            .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
+                val selected = presets[which]
+                prefs.bleScreenOffTimeoutMin = selected
+                refreshBleTimeoutLabel()
+                notifyBleConfigChanged()
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun refreshBleTimeoutLabel() {
+        tvBleScreenOffTimeoutValue.text = "${MemoPrefs.formatBleTimeoutShort(prefs.bleScreenOffTimeoutMin)} ▾"
+    }
+
     private fun refreshSpenMappingState() {
         val remoteOn = prefs.spenRemoteEnabled
         val airOn = remoteOn && prefs.spenAirGesturesEnabled
         swSpenAirGestures.isEnabled = remoteOn
+        rowBleScreenOffTimeout.isEnabled = remoteOn
+        rowBleScreenOffTimeout.alpha = if (remoteOn) 1.0f else 0.45f
         containerButtonMappings.alpha = if (remoteOn) 1.0f else 0.45f
         containerAirMappings.alpha = if (airOn) 1.0f else 0.45f
     }

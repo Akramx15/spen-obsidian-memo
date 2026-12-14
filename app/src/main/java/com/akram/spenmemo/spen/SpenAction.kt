@@ -27,6 +27,10 @@ enum class SpenAction(
     CAMERA_SHUTTER("CAMERA_SHUTTER", "Camera Shutter", "CAMERA_SHUTTER"),
     SCREENSHOT("SCREENSHOT", "Screenshot", "SCREENSHOT");
 
+    /** True for volume step actions that support continuous hold-to-ramp on vertical flicks. */
+    val isContinuousVolumeAction: Boolean
+        get() = this == VOLUME_UP || this == VOLUME_DOWN
+
     companion object {
         fun fromPref(value: String?, fallback: SpenAction): SpenAction =
             entries.firstOrNull { it.prefValue.equals(value, ignoreCase = true) } ?: fallback

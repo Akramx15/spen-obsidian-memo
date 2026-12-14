@@ -5,6 +5,21 @@ import android.content.SharedPreferences
 import com.akram.spenmemo.spen.SpenAction
 import com.akram.spenmemo.spen.SpenGesture
 
+/**
+ * Behavior when pulling out the S Pen while the screen is OFF.
+ * Persisted verbatim to `spen_memo_prefs.xml` (`screen_off_detach_mode`) and read by `spen-watch.sh`.
+ */
+enum class ScreenOffDetachMode(val prefValue: String) {
+    INSTANT("instant"),
+    TAP_SCREEN("tap_screen"),
+    OFF("off");
+
+    companion object {
+        fun fromPref(raw: String?): ScreenOffDetachMode =
+            entries.firstOrNull { it.prefValue.equals(raw?.trim(), ignoreCase = true) } ?: INSTANT
+    }
+}
+
 class MemoPrefs(context: Context) {
 
     private val prefs: SharedPreferences =
@@ -62,18 +77,81 @@ class MemoPrefs(context: Context) {
             prefs.edit().putString(KEY_ERASER_SIZE_PRESET, value).apply()
         }
 
-    /** Default ON = wake display and open ink canvas when S Pen is detached while screen is off. */
-    var wakeScreenOnPenDetach: Boolean
-        get() = prefs.getBoolean(KEY_WAKE_SCREEN_ON_PEN_DETACH, true)
+    /**
+     * Default ON = open Quick Memo when S Pen is detached while screen is ON.
+     * Turn OFF to connect the BLE remote quietly without interrupting the current app.
+     */
+    var openMemoOnDetachScreenOn: Boolean
+        get() = resolveOpenMemoOnDetachScreenOn(
+            explicitValue = if (prefs.contains(KEY_OPEN_MEMO_ON_DETACH_SCREEN_ON)) {
+                prefs.getBoolean(KEY_OPEN_MEMO_ON_DETACH_SCREEN_ON, true)
+            } else {
+                null
+            },
+            legacyOpenMemo = if (prefs.contains(KEY_OPEN_MEMO_ON_PEN_DETACH)) {
+                prefs.getBoolean(KEY_OPEN_MEMO_ON_PEN_DETACH, true)
+            } else {
+                null
+            }
+        )
         set(value) {
-            prefs.edit().putBoolean(KEY_WAKE_SCREEN_ON_PEN_DETACH, value).apply()
+            val currentScreenOff = screenOffDetachMode
+            val (legacyWake, legacyOpen) = computeLegacyDetachFlags(value, currentScreenOff)
+            prefs.edit()
+                .putBoolean(KEY_OPEN_MEMO_ON_DETACH_SCREEN_ON, value)
+                .putString(KEY_SCREEN_OFF_DETACH_MODE, currentScreenOff.prefValue)
+                .putBoolean(KEY_WAKE_SCREEN_ON_PEN_DETACH, legacyWake)
+                .putBoolean(KEY_OPEN_MEMO_ON_PEN_DETACH, legacyOpen)
+                .apply()
         }
 
-    /** Default ON = open Quick Memo canvas when S Pen is pulled out; OFF = pull out as media remote only. */
-    var openMemoOnPenDetach: Boolean
-        get() = prefs.getBoolean(KEY_OPEN_MEMO_ON_PEN_DETACH, true)
+    /**
+     * Behavior when pulling out the S Pen while the screen is OFF:
+     * - [ScreenOffDetachMode.INSTANT] ("instant", default): wake display & open ink canvas immediately.
+     * - [ScreenOffDetachMode.TAP_SCREEN] ("tap_screen"): keep screen off; hold pen button & tap black screen once.
+     * - [ScreenOffDetachMode.OFF] ("off"): keep screen off (BLE remote only).
+     */
+    var screenOffDetachMode: ScreenOffDetachMode
+        get() = resolveScreenOffDetachMode(
+            explicitRaw = if (prefs.contains(KEY_SCREEN_OFF_DETACH_MODE)) {
+                prefs.getString(KEY_SCREEN_OFF_DETACH_MODE, ScreenOffDetachMode.INSTANT.prefValue)
+            } else {
+                null
+            },
+            legacyWakeScreen = if (prefs.contains(KEY_WAKE_SCREEN_ON_PEN_DETACH)) {
+                prefs.getBoolean(KEY_WAKE_SCREEN_ON_PEN_DETACH, true)
+            } else {
+                null
+            },
+            legacyOpenMemo = if (prefs.contains(KEY_OPEN_MEMO_ON_PEN_DETACH)) {
+                prefs.getBoolean(KEY_OPEN_MEMO_ON_PEN_DETACH, true)
+            } else {
+                null
+            }
+        )
         set(value) {
-            prefs.edit().putBoolean(KEY_OPEN_MEMO_ON_PEN_DETACH, value).apply()
+            val currentScreenOn = openMemoOnDetachScreenOn
+            val (legacyWake, legacyOpen) = computeLegacyDetachFlags(currentScreenOn, value)
+            prefs.edit()
+                .putString(KEY_SCREEN_OFF_DETACH_MODE, value.prefValue)
+                .putBoolean(KEY_OPEN_MEMO_ON_DETACH_SCREEN_ON, currentScreenOn)
+                .putBoolean(KEY_WAKE_SCREEN_ON_PEN_DETACH, legacyWake)
+                .putBoolean(KEY_OPEN_MEMO_ON_PEN_DETACH, legacyOpen)
+                .apply()
+        }
+
+    /** Legacy mirror (`screen_off_detach_mode != "off"`), preserved for backward compatibility. */
+    var wakeScreenOnPenDetach: Boolean
+        get() = screenOffDetachMode != ScreenOffDetachMode.OFF
+        set(value) {
+            screenOffDetachMode = if (value) ScreenOffDetachMode.INSTANT else ScreenOffDetachMode.OFF
+        }
+
+    /** Legacy mirror, preserved for backward compatibility. */
+    var openMemoOnPenDetach: Boolean
+        get() = openMemoOnDetachScreenOn || screenOffDetachMode != ScreenOffDetachMode.OFF
+        set(value) {
+            openMemoOnDetachScreenOn = value
         }
 
     /** Default ON = connect to S Pen BLE remote while undocked (0% drain when docked). */
@@ -88,6 +166,20 @@ class MemoPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SPEN_AIR_GESTURES_ENABLED, true)
         set(value) {
             prefs.edit().putBoolean(KEY_SPEN_AIR_GESTURES_ENABLED, value).apply()
+        }
+
+    /**
+     * Screen-off BLE disconnect timeout in minutes while S Pen remains undocked.
+     * Default = `25` min. `0` = Always On (never disconnect while undocked; still disconnects immediately on dock).
+     */
+    var bleScreenOffTimeoutMin: Int
+        get() = normalizeBleScreenOffTimeoutMin(
+            prefs.getInt(KEY_BLE_SCREEN_OFF_TIMEOUT_MIN, DEFAULT_BLE_SCREEN_OFF_TIMEOUT_MIN)
+        )
+        set(value) {
+            prefs.edit()
+                .putInt(KEY_BLE_SCREEN_OFF_TIMEOUT_MIN, normalizeBleScreenOffTimeoutMin(value))
+                .apply()
         }
 
     /** Last known valid S Pen BLE MAC address (cached fallback when intent extra isn't provided). */
@@ -125,12 +217,66 @@ class MemoPrefs(context: Context) {
         const val KEY_ERASER_SIZE_PRESET = "eraser_size_preset"
         const val KEY_WAKE_SCREEN_ON_PEN_DETACH = "wake_screen_on_pen_detach"
         const val KEY_OPEN_MEMO_ON_PEN_DETACH = "open_memo_on_pen_detach"
+        const val KEY_OPEN_MEMO_ON_DETACH_SCREEN_ON = "open_memo_on_detach_screen_on"
+        const val KEY_SCREEN_OFF_DETACH_MODE = "screen_off_detach_mode"
         const val KEY_SPEN_REMOTE_ENABLED = "spen_remote_enabled"
         const val KEY_SPEN_AIR_GESTURES_ENABLED = "spen_air_gestures_enabled"
+        const val KEY_BLE_SCREEN_OFF_TIMEOUT_MIN = "ble_screen_off_timeout_min"
         private const val KEY_CACHED_SPEN_MAC = "spen_cached_mac"
         private const val KEY_ACTION_PREFIX = "spen_action_"
 
         const val DEFAULT_VAULT_PATH = "/storage/emulated/0/Documents/Obsidian"
         const val DEFAULT_SUBFOLDER = "SPen_Inbox"
+
+        const val DEFAULT_BLE_SCREEN_OFF_TIMEOUT_MIN = 25
+        const val BLE_TIMEOUT_ALWAYS_ON = 0
+        val BLE_TIMEOUT_PRESETS = intArrayOf(5, 15, 25, 60, BLE_TIMEOUT_ALWAYS_ON)
+
+        fun normalizeBleScreenOffTimeoutMin(raw: Int): Int = when {
+            raw == BLE_TIMEOUT_ALWAYS_ON -> BLE_TIMEOUT_ALWAYS_ON
+            raw > 0 -> raw
+            else -> DEFAULT_BLE_SCREEN_OFF_TIMEOUT_MIN
+        }
+
+        fun formatBleTimeoutShort(minutes: Int): String = when (normalizeBleScreenOffTimeoutMin(minutes)) {
+            BLE_TIMEOUT_ALWAYS_ON -> "Always On"
+            DEFAULT_BLE_SCREEN_OFF_TIMEOUT_MIN -> "25 min (Default)"
+            else -> "${normalizeBleScreenOffTimeoutMin(minutes)} min"
+        }
+
+        fun formatBleTimeoutPickerLabel(minutes: Int): String = when (normalizeBleScreenOffTimeoutMin(minutes)) {
+            BLE_TIMEOUT_ALWAYS_ON -> "Always On (Never disconnect while out)"
+            DEFAULT_BLE_SCREEN_OFF_TIMEOUT_MIN -> "25 min (Default)"
+            else -> "${normalizeBleScreenOffTimeoutMin(minutes)} min"
+        }
+
+        fun resolveOpenMemoOnDetachScreenOn(
+            explicitValue: Boolean?,
+            legacyOpenMemo: Boolean?
+        ): Boolean = explicitValue ?: legacyOpenMemo ?: true
+
+        fun resolveScreenOffDetachMode(
+            explicitRaw: String?,
+            legacyWakeScreen: Boolean?,
+            legacyOpenMemo: Boolean?
+        ): ScreenOffDetachMode {
+            if (explicitRaw != null) {
+                return ScreenOffDetachMode.fromPref(explicitRaw)
+            }
+            return if (legacyWakeScreen == false || legacyOpenMemo == false) {
+                ScreenOffDetachMode.OFF
+            } else {
+                ScreenOffDetachMode.INSTANT
+            }
+        }
+
+        fun computeLegacyDetachFlags(
+            openOnScreenOn: Boolean,
+            screenOffMode: ScreenOffDetachMode
+        ): Pair<Boolean, Boolean> {
+            val wakeScreen = screenOffMode != ScreenOffDetachMode.OFF
+            val openAny = openOnScreenOn || wakeScreen
+            return wakeScreen to openAny
+        }
     }
 }

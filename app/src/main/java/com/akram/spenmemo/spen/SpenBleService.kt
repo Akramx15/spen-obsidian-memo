@@ -38,9 +38,10 @@ import com.akram.spenmemo.SettingsActivity
  * - Runs **ONLY while the S Pen is undocked** (`ACTION_PEN_UNDOCKED`) and `spen_remote_enabled == true`.
  * - Immediately disconnects/closes `BluetoothGatt` and calls `stopSelf()` on `ACTION_PEN_DOCKED`
  *   -> **0% BT Rx/Tx and 0 mAh/h idle drain while docked**.
- * - On `ACTION_SCREEN_OFF` while undocked: keeps the low-power `MODE=0xFC/0x11` link only while
- *   `AudioManager.isMusicActive` OR during a 5-minute grace window, then disconnects & stops so
- *   leaving the pen out overnight never drains battery.
+ * - On `ACTION_SCREEN_OFF` while undocked: honors `ble_screen_off_timeout_min` (default `25 min`,
+ *   or `0` = Always On while undocked; keeps 60s extension while `AudioManager.isMusicActive`),
+ *   then disconnects & stops when the configured timeout expires. Always disconnects immediately
+ *   on `ACTION_PEN_DOCKED` regardless of timeout setting.
  * - On `ACTION_SCREEN_ON` while undocked: cancels grace timer and reconnects cleanly.
  * - Suppresses BLE button/air actions while `MemoActivity.isForegroundActive` is `true` so holding
  *   the S Pen side button to erase ink never triggers media/system actions.
@@ -167,13 +168,21 @@ class SpenBleService : Service() {
 
         gestureEngine = SpenGestureEngine(
             scheduler = handlerScheduler,
-            airGesturesEnabled = prefs.spenAirGesturesEnabled
+            airGesturesEnabled = prefs.spenAirGesturesEnabled,
+            isContinuousHoldAction = { gesture ->
+                (gesture == SpenGesture.SWIPE_UP || gesture == SpenGesture.SWIPE_DOWN) &&
+                    prefs.getActionForGesture(gesture).isContinuousVolumeAction
+            }
         ) { gesture, details ->
             if (MemoActivity.isForegroundActive.get()) {
+                gestureEngine.reset()
                 Log.d(TAG, "Suppressed BLE gesture $gesture while MemoActivity is foreground")
                 return@SpenGestureEngine
             }
-            if (!prefs.spenRemoteEnabled) return@SpenGestureEngine
+            if (!prefs.spenRemoteEnabled) {
+                gestureEngine.reset()
+                return@SpenGestureEngine
+            }
             val action = prefs.getActionForGesture(gesture)
             Log.i(TAG, "Gesture recognized: $gesture ($details) -> ${action.prefValue}")
             SpenActionDispatcher.dispatch(this, action, gesture)
@@ -277,7 +286,7 @@ class SpenBleService : Service() {
 
         connectIfNeeded(macHint ?: lastMacHint)
         if (isScreenOff) {
-            scheduleScreenOffGraceTimer(SCREEN_OFF_GRACE_MS)
+            armScreenOffTimeoutIfNeeded("Pen undocked with screen OFF")
         }
     }
 
@@ -299,12 +308,7 @@ class SpenBleService : Service() {
             return
         }
         isScreenOff = true
-        val musicActive = isMusicActive()
-        Log.i(
-            TAG,
-            "ACTION_SCREEN_OFF while undocked (musicActive=$musicActive) -> arming ${SCREEN_OFF_GRACE_MS / 1000}s grace timer"
-        )
-        scheduleScreenOffGraceTimer(SCREEN_OFF_GRACE_MS)
+        armScreenOffTimeoutIfNeeded("ACTION_SCREEN_OFF while undocked")
     }
 
     private fun handleScreenOn(macHint: String?) {
@@ -338,7 +342,13 @@ class SpenBleService : Service() {
             }
             stopServiceCleanly()
         } else {
-            Log.i(TAG, "Config updated: airGesturesEnabled=${prefs.spenAirGesturesEnabled}")
+            Log.i(
+                TAG,
+                "Config updated: airGesturesEnabled=${prefs.spenAirGesturesEnabled} bleScreenOffTimeoutMin=${prefs.bleScreenOffTimeoutMin}"
+            )
+            if (isPenUndocked && isScreenOff) {
+                armScreenOffTimeoutIfNeeded("Config changed while screen OFF")
+            }
         }
     }
 
@@ -407,6 +417,22 @@ class SpenBleService : Service() {
         gattClient.connect(device)
     }
 
+    private fun armScreenOffTimeoutIfNeeded(reason: String) {
+        val timeoutMin = prefs.bleScreenOffTimeoutMin
+        val timeoutMs = computeScreenOffTimeoutMs(timeoutMin)
+        if (timeoutMs == null) {
+            cancelScreenOffGraceTimer()
+            Log.i(TAG, "$reason -> ble_screen_off_timeout_min=0 (Always On), keeping BLE link active until pen docked")
+            return
+        }
+        val musicActive = isMusicActive()
+        Log.i(
+            TAG,
+            "$reason (musicActive=$musicActive) -> arming ${timeoutMin}m (${timeoutMs / 1000L}s) grace timer"
+        )
+        scheduleScreenOffGraceTimer(timeoutMs)
+    }
+
     private fun scheduleScreenOffGraceTimer(delayMs: Long) {
         cancelScreenOffGraceTimer()
         val task = Runnable {
@@ -417,6 +443,10 @@ class SpenBleService : Service() {
             }
             if (!isScreenOff || isScreenInteractive()) {
                 isScreenOff = false
+                return@Runnable
+            }
+            if (computeScreenOffTimeoutMs(prefs.bleScreenOffTimeoutMin) == null) {
+                Log.i(TAG, "Screen-off grace check: Always On active -> keeping BLE link active until pen docked")
                 return@Runnable
             }
             if (isMusicActive()) {
@@ -597,10 +627,19 @@ class SpenBleService : Service() {
         private const val TAG = SpenGattConstants.LOG_TAG_BLE
         private const val CHANNEL_ID = "spen_ble_remote"
         private const val NOTIFICATION_ID = 2041
-        private const val SCREEN_OFF_GRACE_MS = 5 * 60_000L
         private const val MUSIC_ACTIVE_RECHECK_MS = 60_000L
         private val MAC_REGEX = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
         private const val ZERO_MAC = "00:00:00:00:00:00"
+
+        /**
+         * Returns the screen-off BLE disconnect delay in milliseconds, or `null` when
+         * configured as Always On (`0` = never disconnect while undocked).
+         */
+        internal fun computeScreenOffTimeoutMs(timeoutMinutes: Int): Long? {
+            val normalized = MemoPrefs.normalizeBleScreenOffTimeoutMin(timeoutMinutes)
+            if (normalized == MemoPrefs.BLE_TIMEOUT_ALWAYS_ON) return null
+            return normalized.toLong() * 60_000L
+        }
 
         internal fun normalizeValidMac(raw: String?): String? {
             val trimmed = raw?.trim()?.uppercase() ?: return null

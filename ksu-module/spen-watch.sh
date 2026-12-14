@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# spen-watch.sh — Zero-battery S Pen evdev watcher, Wacom W9020 LPM/IRQ bridge,
-# zero-drain BLE lifecycle notifier & UID-authenticated whitelisted system-key bridge (mksh).
-# Blocks in kernel read() via unbuffered spen-sw-watch + logd sockets (0% CPU, zero wakelocks).
+# spen-watch.sh — Zero-battery S Pen evdev watcher, Wacom W9020 LPM/IRQ & on-demand tap-screen AOP bridge,
+# zero-drain BLE lifecycle notifier & UID-authenticated whitelisted system-key bridge (mksh, v2.1.0).
+# Blocks in kernel read() via unbuffered spen-sw-watch (SW_PEN_INSERTED + KEY_BLACK_UI_GESTURE) + logd sockets.
 if [ -z "${KSH_VERSION:-}" ] && [ -x /system/bin/sh ]; then
     exec /system/bin/sh "$0" "$@"
 fi
@@ -146,23 +146,45 @@ resolve_app_uid() {
     esac
 }
 
-should_wake_on_detach() {
-    # Default ON (return 0) unless explicitly disabled in app SharedPreferences
+should_open_memo_screen_on() {
+    # v2.1.0 key: open_memo_on_detach_screen_on (default true; fallback to legacy open_memo_on_pen_detach)
     if [ -r "$PREFS_XML" ]; then
-        if /system/bin/grep -q 'name="wake_screen_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null; then
+        if /system/bin/grep -q 'name="open_memo_on_detach_screen_on" value="true"' "$PREFS_XML" 2>/dev/null; then
+            return 0
+        fi
+        if /system/bin/grep -q 'name="open_memo_on_detach_screen_on" value="false"' "$PREFS_XML" 2>/dev/null; then
+            return 1
+        fi
+        if /system/bin/grep -q 'name="open_memo_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null; then
             return 1
         fi
     fi
     return 0
 }
 
-should_open_memo_on_detach() {
-    # Default ON (return 0) unless explicitly disabled in app SharedPreferences
+get_screen_off_detach_mode() {
+    # v2.1.0 key: screen_off_detach_mode = instant | tap_screen | off (default instant)
+    # Upgrade fallback from v2.0.0 when absent: off if wake_screen_on_pen_detach=false or open_memo_on_pen_detach=false
     if [ -r "$PREFS_XML" ]; then
-        if /system/bin/grep -q 'name="open_memo_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null; then
-            return 1
+        if /system/bin/grep -q '<string name="screen_off_detach_mode">tap_screen</string>' "$PREFS_XML" 2>/dev/null; then
+            echo "tap_screen"
+            return 0
+        fi
+        if /system/bin/grep -q '<string name="screen_off_detach_mode">off</string>' "$PREFS_XML" 2>/dev/null; then
+            echo "off"
+            return 0
+        fi
+        if /system/bin/grep -q '<string name="screen_off_detach_mode">instant</string>' "$PREFS_XML" 2>/dev/null; then
+            echo "instant"
+            return 0
+        fi
+        if /system/bin/grep -q 'name="wake_screen_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null || \
+           /system/bin/grep -q 'name="open_memo_on_pen_detach" value="false"' "$PREFS_XML" 2>/dev/null; then
+            echo "off"
+            return 0
         fi
     fi
+    echo "instant"
     return 0
 }
 
@@ -176,9 +198,14 @@ should_enable_remote() {
     return 0
 }
 
+set_screen_off_memo() {
+    som_v="$1"
+    [ -w "$SYSFS_SOM" ] && echo "$som_v" > "$SYSFS_SOM" 2>/dev/null
+}
+
 wacom_init_policy() {
-    # Disable AOP EMR scanning during screen-off; enable native garage-only power saving (0x3B)
-    [ -w "$SYSFS_SOM" ] && echo 0 > "$SYSFS_SOM" 2>/dev/null
+    # Disable AOP EMR scanning by default; enable native garage-only power saving (0x3B)
+    set_screen_off_memo 0
     [ -w "$SYSFS_AOD" ] && echo 0 > "$SYSFS_AOD" 2>/dev/null
     [ -w "$SYSFS_AOT" ] && echo 0 > "$SYSFS_AOT" 2>/dev/null
     [ -w "$SYSFS_SAVING" ] && echo 1 > "$SYSFS_SAVING" 2>/dev/null
@@ -187,32 +214,54 @@ wacom_init_policy() {
 wacom_enter_sleep() {
     [ -w "$SYSFS_ENABLED" ] || return 0
     cur_en=$(read_wacom_enabled)
-    # Never alter power/wakeup while already in sleep_sequence (keeps irq_set_irq_wake balanced)
-    [ "$cur_en" = "0" ] && return 0
+    cur_pen=$(read_pen_insert_sysfs)
+    off_mode=$(get_screen_off_detach_mode)
 
-    if should_wake_on_detach; then
-        [ -w "$SYSFS_WAKEUP" ] && echo enabled > "$SYSFS_WAKEUP" 2>/dev/null
-        wake_mode="enabled"
-    else
+    # Strict zero-drain invariant: AOP screen_off_memo_enable=1 ONLY when mode==tap_screen AND pen OUT (0).
+    # Whenever pen is IN (1) or mode != tap_screen, som=0 -> garage-only LPM (0x3B, EMR array OFF).
+    som_val=0
+    if [ "$cur_pen" = "0" ] && [ "$off_mode" = "tap_screen" ]; then
+        som_val=1
+    fi
+
+    # Never alter power/wakeup while already in sleep_sequence (keeps irq_set_irq_wake balanced)
+    if [ "$cur_en" = "0" ]; then
+        set_screen_off_memo "$som_val"
+        log_msg "wacom_sleep_sync: enabled=0 mode=$off_mode pen=${cur_pen:-unknown} som=$som_val"
+        return 0
+    fi
+
+    # Update AOP bit while screen_on==1 (0ms) before entering sleep_sequence so W9020 transitions once
+    set_screen_off_memo "$som_val"
+
+    if [ "$off_mode" = "off" ] && ! should_enable_remote; then
         [ -w "$SYSFS_WAKEUP" ] && echo disabled > "$SYSFS_WAKEUP" 2>/dev/null
         wake_mode="disabled"
+    else
+        [ -w "$SYSFS_WAKEUP" ] && echo enabled > "$SYSFS_WAKEUP" 2>/dev/null
+        wake_mode="enabled"
     fi
 
     # Triggers wacom_i2c_input_close -> wacom_sleep_sequence:
-    # garage-only LPM (0x3B) + enable_irq_wake(sec_epen_pdct) iff power/wakeup=enabled
+    # - pen IN or som=0 -> garage-only LPM (0x3B)
+    # - pen OUT & som=1 -> AOP tap mode (mode=4, cmd 0x2B)
+    # Arms irq_set_irq_wake on IRQ 382 (sec_epen_irq) + IRQ 383 (sec_epen_pdct) iff power/wakeup=enabled.
     echo "1,0" > "$SYSFS_ENABLED" 2>/dev/null
-    log_msg "wacom_sleep: enabled=0 power_wakeup=$wake_mode"
+    log_msg "wacom_sleep: enabled=0 power_wakeup=$wake_mode mode=$off_mode pen=${cur_pen:-unknown} som=$som_val"
 }
 
 wacom_enter_wake() {
-    [ -w "$SYSFS_ENABLED" ] || return 0
-    cur_en=$(read_wacom_enabled)
-    [ "$cur_en" = "1" ] && return 0
-
-    # Triggers wacom_i2c_input_open -> wacom_wakeup_sequence:
-    # balanced disable_irq_wake + normal mode (0x2D) when pen OUT / garage-only (0x3B) when pen IN
-    echo "2,1" > "$SYSFS_ENABLED" 2>/dev/null
-    log_msg "wacom_wake: enabled=1"
+    if [ -w "$SYSFS_ENABLED" ]; then
+        cur_en=$(read_wacom_enabled)
+        if [ "$cur_en" != "1" ]; then
+            # Triggers wacom_i2c_input_open -> wacom_wakeup_sequence:
+            # balanced disable_irq_wake + normal mode (0x2D) when pen OUT / garage-only (0x3B) when pen IN
+            echo "2,1" > "$SYSFS_ENABLED" 2>/dev/null
+            log_msg "wacom_wake: enabled=1"
+        fi
+    fi
+    # Clear screen_off_memo_enable AFTER enabled=1 (0ms while screen_on=1; avoids 300ms survey msleep)
+    set_screen_off_memo 0
 }
 
 cleanup() {
@@ -327,6 +376,40 @@ broadcast_pkg_action() {
     fi
 }
 
+launch_memo_activity() {
+    out=$(/system/bin/cmd activity start-activity --user 0 \
+        -a android.intent.action.CREATE_NOTE \
+        --ez android.intent.extra.USE_STYLUS_MODE true \
+        --ez com.akram.spenmemo.EXTRA_FROM_SPEN_DETACH true \
+        -n "$ACTIVITY" \
+        -f 0x30000000 </dev/null 2>&1)
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        err_one=$(printf '%s' "$out" | tr '\r\n' '  ')
+        log_msg "warn: cmd activity start-activity returned rc=$rc out=$err_one"
+    else
+        log_msg "ok: launched $ACTIVITY (rc=0)"
+    fi
+}
+
+wake_and_launch_memo() {
+    # Wake Wacom digitizer immediately into normal mode (0x2D) & clear som=0 in parallel with display wakeup
+    wacom_enter_wake
+    /system/bin/input keyevent KEYCODE_WAKEUP </dev/null >/dev/null 2>&1
+    /system/bin/sleep 0.15
+    launch_memo_activity
+
+    # Safety check: if awakened from deep sleep and PowerManager hadn't settled yet, nudge KEYCODE_WAKEUP once
+    after_wake=$(get_wakefulness)
+    case "$after_wake" in
+        *Awake*) ;;
+        *)
+            log_msg "post-launch still not awake (${after_wake:-unknown}) -> retry KEYCODE_WAKEUP"
+            /system/bin/input keyevent KEYCODE_WAKEUP </dev/null >/dev/null 2>&1
+            ;;
+    esac
+}
+
 handle_pen_detach() {
     wake_line=$(get_wakefulness)
     is_awake=0
@@ -334,65 +417,78 @@ handle_pen_detach() {
         *Awake*) is_awake=1 ;;
     esac
 
-    open_memo=0
-    should_open_memo_on_detach && open_memo=1
-
-    if [ "$open_memo" -eq 1 ]; then
-        if [ "$is_awake" -eq 1 ]; then
-            wacom_enter_wake
+    if [ "$is_awake" -eq 1 ]; then
+        wacom_enter_wake
+        if should_open_memo_screen_on; then
             log_msg "event: PEN DETACHED (Awake) -> launching $ACTIVITY"
+            launch_memo_activity
         else
-            if ! should_wake_on_detach; then
-                log_msg "event: PEN DETACHED (${wake_line:-unknown}) & wake_screen_on_pen_detach=false -> skipping Memo launch"
-                notify_ble_service "$ACTION_PEN_UNDOCKED"
-                return 0
-            fi
-            # Wake Wacom digitizer immediately into normal mode (0x2D) in parallel with display wakeup
-            wacom_enter_wake
-            log_msg "event: PEN DETACHED (${wake_line:-unknown}) -> sending KEYCODE_WAKEUP & launching $ACTIVITY"
-            /system/bin/input keyevent KEYCODE_WAKEUP </dev/null >/dev/null 2>&1
-            /system/bin/sleep 0.15
-        fi
-
-        out=$(/system/bin/cmd activity start-activity --user 0 \
-            -a android.intent.action.CREATE_NOTE \
-            --ez android.intent.extra.USE_STYLUS_MODE true \
-            --ez com.akram.spenmemo.EXTRA_FROM_SPEN_DETACH true \
-            -n "$ACTIVITY" \
-            -f 0x30000000 </dev/null 2>&1)
-        rc=$?
-        if [ "$rc" -ne 0 ]; then
-            err_one=$(printf '%s' "$out" | tr '\r\n' '  ')
-            log_msg "warn: cmd activity start-activity returned rc=$rc out=$err_one"
-        else
-            log_msg "ok: launched $ACTIVITY (rc=0)"
-        fi
-
-        # Safety check: if awakened from deep sleep and PowerManager hadn't settled yet, nudge KEYCODE_WAKEUP once
-        if [ "$is_awake" -eq 0 ]; then
-            after_wake=$(get_wakefulness)
-            case "$after_wake" in
-                *Awake*) ;;
-                *)
-                    log_msg "post-launch still not awake (${after_wake:-unknown}) -> retry KEYCODE_WAKEUP"
-                    /system/bin/input keyevent KEYCODE_WAKEUP </dev/null >/dev/null 2>&1
-                    ;;
-            esac
+            log_msg "event: PEN DETACHED (Awake) & open_memo_on_detach_screen_on=false -> skipping Memo launch"
         fi
     else
-        # open_memo_on_pen_detach=false: allow pure remote / pen use without popping Quick Memo
-        if [ "$is_awake" -eq 1 ]; then
-            wacom_enter_wake
-        fi
-        log_msg "event: PEN DETACHED (${wake_line:-unknown}) & open_memo_on_pen_detach=false -> skipping Memo launch"
+        off_mode=$(get_screen_off_detach_mode)
+        case "$off_mode" in
+            instant)
+                log_msg "event: PEN DETACHED (${wake_line:-unknown}) [mode=instant] -> sending KEYCODE_WAKEUP & launching $ACTIVITY"
+                wake_and_launch_memo
+                ;;
+            tap_screen)
+                # Samsung-style Screen-Off Memo tap: keep screen OFF, arm AOP (cmd 0x2B) ONLY while pen OUT & screen OFF
+                cur_en=$(read_wacom_enabled)
+                if [ "$cur_en" = "0" ]; then
+                    # screen_on==0 -> epen_screen_off_memo_enable_store immediately switches survey 0x3B -> AOP mode 4 (0x2B)
+                    set_screen_off_memo 1
+                else
+                    # Rare race if screen_toggled:0 hadn't run yet -> enters sleep with som=1 & wakeup=enabled
+                    wacom_enter_sleep
+                fi
+                log_msg "event: PEN DETACHED (${wake_line:-unknown}) [mode=tap_screen] -> keeping screen OFF, armed AOP tap (som=1)"
+                ;;
+            off|*)
+                set_screen_off_memo 0
+                log_msg "event: PEN DETACHED (${wake_line:-unknown}) [mode=off] -> keeping screen OFF, skipping Memo launch"
+                ;;
+        esac
     fi
 
-    # Start/notify zero-drain S Pen BLE Remote service (runs ONLY while undocked)
+    # Start/notify zero-drain S Pen BLE Remote service (runs ONLY while undocked;
+    # SpenBleService checks !isInteractive() to honor ble_screen_off_timeout_min when detached screen-off)
     notify_ble_service "$ACTION_PEN_UNDOCKED"
 }
 
+handle_tap_gesture() {
+    off_mode=$(get_screen_off_detach_mode)
+    if [ "$off_mode" != "tap_screen" ]; then
+        set_screen_off_memo 0
+        log_msg "tap_event ignored: screen_off_detach_mode=$off_mode (reset som=0)"
+        return 0
+    fi
+
+    cur_pen=$(read_pen_insert_sysfs)
+    if [ "$cur_pen" = "1" ]; then
+        set_screen_off_memo 0
+        log_msg "tap_event ignored: pen IN garage (reset som=0)"
+        return 0
+    fi
+
+    wake_line=$(get_wakefulness)
+    case "$wake_line" in
+        *Awake*)
+            wacom_enter_wake
+            log_msg "tap_event ignored: already Awake"
+            return 0
+            ;;
+    esac
+
+    log_msg "event: KEY_BLACK_UI_GESTURE tap (${wake_line:-unknown}) [mode=tap_screen] -> waking screen & launching $ACTIVITY"
+    wake_and_launch_memo
+    notify_ble_service "$ACTION_SCREEN_ON"
+}
+
 handle_pen_insert() {
-    log_msg "event: PEN INSERTED -> broadcasting $ACTION_PEN_INSERTED + $ACTION_PEN_DOCKED"
+    # Immediately clear AOP screen_off_memo_enable -> wez02 returns to 0x3B garage-only zero-drain Deep Sleep
+    set_screen_off_memo 0
+    log_msg "event: PEN INSERTED -> som=0 & broadcasting $ACTION_PEN_INSERTED + $ACTION_PEN_DOCKED"
     broadcast_pkg_action "$ACTION_PEN_INSERTED"
     broadcast_pkg_action "$ACTION_PEN_DOCKED"
 }
@@ -524,6 +620,10 @@ while [ "$RUNNING" -eq 1 ] && module_enabled; do
             "I/SpenMemoAction: SYSKEY:SCREENSHOT")
                 /system/bin/input keyevent 120 </dev/null >/dev/null 2>&1
                 log_msg "syskey: SCREENSHOT (120)"
+                continue
+                ;;
+            T)
+                handle_tap_gesture
                 continue
                 ;;
             0|1)
